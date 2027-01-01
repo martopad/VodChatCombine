@@ -119,8 +119,9 @@ impl Feed {
                     vod.source = StartSource::Chat;
                 }
             }
-            if i > 0 && (p.msgs.is_empty() || p.lo > cover) {
-                break; // a hole: ask again from `cover`
+            // Twitch rounds to whole seconds, so pages that only touch may have messages between them.
+            if i > 0 && (p.msgs.is_empty() || p.lo >= cover) {
+                break; // perhaps a hole: ask again from `cover`
             }
             let ahead = p.hi - req.positions[i];
             if ahead > 0 {
@@ -190,110 +191,4 @@ pub fn drawable(feeds: &[Feed], clock: i64) -> (i64, i64) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use Platform::*;
-
-    /// A pretend server: one message every `gap` ms, `size` per page, a few before the asked position.
-    fn serve(vod: &Vod, pos: i64, gap: i64, size: i64, whole_seconds: bool) -> Page {
-        let first = ((pos / gap) - size / 4).max(0);
-        let all: Vec<i64> = (first..first + size).map(|i| i * gap).filter(|p| *p < vod.len).collect();
-        let r = |p: i64| if whole_seconds { p / 1000 * 1000 } else { p };
-        Page {
-            lo: all.first().map_or(0, |p| r(*p)),
-            hi: all.last().map_or(0, |p| r(*p)),
-            more: (first + size) * gap < vod.len,
-            start: Some(vod.start),
-            msgs: all
-                .iter()
-                .map(|p| ChatMsg {
-                    clock: vod.start + p,
-                    platform: vod.platform,
-                    id: p.to_string(),
-                    author: String::new(),
-                    color: None,
-                    badges: vec![],
-                    body: vec![],
-                    kind: Kind::Normal,
-                })
-                .collect(),
-        }
-    }
-
-    fn fill(f: &mut Feed, b: &mut Broadcast, s: &mut Store, clock: i64, gap: i64) -> usize {
-        let mut n = 0;
-        while let Some(r) = f.plan(b, s, clock, 0, &[]) {
-            let v = b.get(r.platform, &r.vod).unwrap().clone();
-            let pages = r.positions.iter().map(|p| serve(&v, *p, gap, 58, v.platform == Twitch)).collect();
-            f.apply(&r, pages, b, s);
-            n += 1;
-            assert!(n < 200, "never finishes");
-        }
-        n
-    }
-
-    fn expect(s: &Store, from: i64, to: i64, gap: i64) {
-        let got: Vec<i64> = s.between(from, to).map(|m| m.clock).collect();
-        let want: Vec<i64> = (from / gap + 1..=to / gap).map(|i| i * gap).collect();
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn no_holes_at_any_chat_speed() {
-        for gap in [90_000, 2_000, 170, 40] {
-            let mut b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7200)], nudge: 0 };
-            let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-            let requests = fill(&mut f, &mut b, &mut s, 600_000, gap);
-            expect(&s, 571_000, 660_000, gap);
-            assert!(requests <= 30, "gap {gap}: {requests} requests");
-            fill(&mut f, &mut b, &mut s, 640_000, gap);
-            expect(&s, 571_000, 700_000, gap);
-        }
-    }
-
-    #[test]
-    fn too_fast_chat_still_moves_forward() {
-        let mut b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7200)], nudge: 0 };
-        let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-        fill(&mut f, &mut b, &mut s, 600_000, 10);
-        assert!(f.to >= 660_000);
-    }
-
-    #[test]
-    fn crosses_from_one_part_to_the_next() {
-        let mut b = Broadcast { vods: vec![vod(Twitch, "1", 0, 600), vod(Twitch, "2", 620, 600)], nudge: 0 };
-        let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-        fill(&mut f, &mut b, &mut s, 590_000, 1_000);
-        assert!(s.between(570_000, 599_500).count() >= 29);
-        assert_eq!(s.between(599_500, 619_500).count(), 0);
-        assert!(s.between(619_500, 650_000).count() >= 30);
-    }
-
-    #[test]
-    fn jumping_discards_late_answers() {
-        let mut b = Broadcast { vods: vec![vod(YouTube, "y", 0, 9000)], nudge: 0 };
-        let (mut f, mut s) = (Feed::new(YouTube), Store::default());
-        let old = f.plan(&b, &mut s, 100_000, 0, &[]).unwrap();
-        let new = f.plan(&b, &mut s, 5_000_000, 0, &[]).unwrap();
-        let v = b.vods[0].clone();
-        f.apply(&old, vec![serve(&v, 70_000, 1000, 58, false)], &mut b, &mut s);
-        assert_eq!(s.between(0, 9_000_000).count(), 0);
-        f.apply(&new, vec![serve(&v, new.positions[0], 1000, 58, false)], &mut b, &mut s);
-        assert!(s.between(0, 9_000_000).count() > 0);
-    }
-
-    #[test]
-    fn failures_back_off_and_do_not_block_the_other_chat() {
-        let b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7200)], nudge: 0 };
-        let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-        let r = f.plan(&b, &mut s, 600_000, 0, &[]).unwrap();
-        f.fail(&r, "x".into(), 0);
-        assert!(f.error.is_none() && f.plan(&b, &mut s, 600_000, 1_000, &[]).is_none());
-        let r = f.plan(&b, &mut s, 600_000, 2_000, &[]).unwrap();
-        f.fail(&r, "x".into(), 2_000);
-        assert!(f.error.is_some());
-        let mut y = Feed::new(YouTube);
-        y.plan(&b, &mut s, 600_000, 0, &[]);
-        assert_eq!(drawable(&[f, y], 600_000), (570_000, 600_000));
-    }
-}
+mod tests;
