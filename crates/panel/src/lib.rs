@@ -3,7 +3,7 @@ mod browser;
 mod view;
 
 use browser::{Fetch, background, document, el, now, save, sleep};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use vcc_core::{
@@ -19,18 +19,23 @@ use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlButtonElement, HtmlInputElement, HtmlSelectElement};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Whose chat to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Filter {
+    #[default]
+    Both,
+    Twitch,
+    YouTube,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
-    filter: String,
+    filter: Filter,
     auto: AutoMode,
     times: bool,
     emotes: bool,
-}
-impl Default for Settings {
-    fn default() -> Self {
-        Self { filter: "both".into(), auto: AutoMode::Auto, times: false, emotes: false }
-    }
 }
 
 /// What player.js and background.js report.
@@ -245,17 +250,13 @@ impl App {
 
     fn show_settings(&self) {
         let s = &self.settings;
-        el("filter").unchecked_into::<HtmlSelectElement>().set_value(&s.filter);
-        let auto = match s.auto {
-            AutoMode::Auto => "auto",
-            AutoMode::Ask => "ask",
-            AutoMode::Off => "off",
-        };
-        el("auto").unchecked_into::<HtmlSelectElement>().set_value(auto);
+        choose("filter", s.filter);
+        choose("auto", s.auto);
         el("times").unchecked_into::<HtmlInputElement>().set_checked(s.times);
         el("emotes").unchecked_into::<HtmlInputElement>().set_checked(s.emotes);
         let log = el("log").class_list();
-        for (class, on) in [("only-twitch", s.filter == "twitch"), ("only-youtube", s.filter == "youtube"), ("times", s.times)] {
+        let (twitch, youtube) = (s.filter == Filter::Twitch, s.filter == Filter::YouTube);
+        for (class, on) in [("only-twitch", twitch), ("only-youtube", youtube), ("times", s.times)] {
             let _ = log.toggle_with_force(class, on);
         }
         set_text("nudge", &format!("{:+.1} s", self.b.nudge as f64 / 1000.));
@@ -410,8 +411,15 @@ fn on(id: &str, event: &str, app: &Shared, f: impl Fn(&Shared, web_sys::Event) +
     c.forget(); // lives as long as the page
 }
 
-fn value(id: &str) -> String {
-    el(id).unchecked_into::<HtmlSelectElement>().value()
+/// What is selected in a drop-down list. The options are named as in the saved settings.
+fn chosen<T: DeserializeOwned + Default>(id: &str) -> T {
+    let name = el(id).unchecked_into::<HtmlSelectElement>().value();
+    serde_json::from_value(name.into()).unwrap_or_default()
+}
+fn choose(id: &str, v: impl Serialize) {
+    if let Ok(name) = serde_json::to_value(v) {
+        el(id).unchecked_into::<HtmlSelectElement>().set_value(name.as_str().unwrap_or_default());
+    }
 }
 fn checked(id: &str) -> bool {
     el(id).unchecked_into::<HtmlInputElement>().checked()
@@ -452,16 +460,8 @@ fn wire(app: &Shared) {
         s.set_hidden(!s.hidden());
         let _ = el("gear").set_attribute("aria-expanded", if s.hidden() { "false" } else { "true" });
     });
-    on("filter", "change", app, |app, _| app.borrow_mut().change_settings(|s| s.filter = value("filter")));
-    on("auto", "change", app, |app, _| {
-        app.borrow_mut().change_settings(|s| {
-            s.auto = match value("auto").as_str() {
-                "ask" => AutoMode::Ask,
-                "off" => AutoMode::Off,
-                _ => AutoMode::Auto,
-            }
-        })
-    });
+    on("filter", "change", app, |app, _| app.borrow_mut().change_settings(|s| s.filter = chosen("filter")));
+    on("auto", "change", app, |app, _| app.borrow_mut().change_settings(|s| s.auto = chosen("auto")));
     on("times", "change", app, |app, _| app.borrow_mut().change_settings(|s| s.times = checked("times")));
     on("emotes", "change", app, |app, _| {
         app.borrow_mut().change_settings(|s| s.emotes = checked("emotes"));
