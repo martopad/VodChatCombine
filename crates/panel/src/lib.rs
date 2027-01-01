@@ -180,11 +180,11 @@ impl App {
     fn draw(&mut self) {
         let Some(clock) = self.switcher.clock() else { return };
         let (from, to) = drawable(&self.feeds, clock);
-        let zero = self.b.get(self.host, &self.host_id).map_or(Clock(0), |v| v.start);
-        let look = view::Look { badges: &self.badges, emotes: self.settings.emotes.then_some(&self.emotes), zero };
+        let page = self.b.get(self.host, &self.host_id);
+        let look = view::Look { badges: &self.badges, emotes: self.settings.emotes.then_some(&self.emotes), page };
         // Jumped: back by more than jitter, or ahead past what is loaded.
         let after = match self.drawn {
-            Some(d) if to > d - 3_000 && from <= d => d,
+            Some(d) if to > d - 3_000 && from <= d + 1 => d,
             _ => {
                 view::clear();
                 self.follow = true;
@@ -215,9 +215,14 @@ impl App {
         if self.b.locate(other, clock).is_none() {
             return format!("{} has no video of this part.", other.name());
         }
-        if self.b.locate(Platform::YouTube, clock).is_some_and(|(v, _)| self.no_chat.contains(&v.id)) {
-            let end = if self.unsure { "and the video was edited, so sync may be off." } else { "so sync is approximate." };
-            return format!("YouTube has no chat replay, {end}");
+        if let Some((v, pos)) = self.b.locate(Platform::YouTube, clock) {
+            if self.no_chat.contains(&v.id) {
+                let end = if self.unsure { "and the video was edited, so sync may be off." } else { "so sync is approximate." };
+                return format!("YouTube has no chat replay, {end}");
+            }
+            if v.time.doubtful(pos) {
+                return "Both chats, but the sync may be off here.".into();
+            }
         }
         "Both chats, in sync".into()
     }

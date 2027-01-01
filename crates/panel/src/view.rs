@@ -30,8 +30,8 @@ fn image(url: &str, name: &str, class: &str) -> Element {
 pub struct Look<'a> {
     pub badges: &'a Badges,
     pub emotes: Option<&'a Emotes>,
-    /// The moment shown as 0:00.
-    pub zero: Clock,
+    /// The page's own video. Messages show where they are in it.
+    pub page: Option<&'a Vod>,
 }
 
 fn row(m: &ChatMsg, look: &Look) -> Element {
@@ -43,7 +43,7 @@ fn row(m: &ChatMsg, look: &Look) -> Element {
         let _ = d.class_list().add_1("hl");
         add(&make("strong", "", h));
     }
-    add(&make("time", "", &hms(m.clock - look.zero)));
+    add(&make("time", "", &hms(look.page.map_or(0, |v| v.pos(m.clock).0))));
     for b in &m.badges {
         match b {
             Badge::Twitch { set, version } => {

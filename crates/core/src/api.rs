@@ -82,8 +82,8 @@ pub async fn chat(net: &impl Net, req: &Request, token: &mut Option<String>) -> 
                 *token = youtube_continuation(net, &req.vod).await?;
             }
             let Some(t) = token else { return Ok(None) };
-            let j = yt(net, "live_chat/get_live_chat_replay", youtube::chat_body(t, req.positions[0])).await?;
-            vec![youtube::parse_chat(&j)?]
+            let places = req.positions.iter().map(|p| yt(net, "live_chat/get_live_chat_replay", youtube::chat_body(t, *p)));
+            join(places).await.into_iter().map(|j| youtube::parse_chat(&j?)).collect::<Result<_, _>>()?
         }
     };
     Ok(Some(pages))

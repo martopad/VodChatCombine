@@ -211,14 +211,14 @@ async fn a_vod_can_be_linked_by_hand() {
 
 #[wasm_bindgen_test]
 async fn problems_are_explained() {
-    for (what, message) in [
-        ("video", "error 500"),
-        ("comments", "Twitch chat: error 500. Retrying."),
-        ("get_live_chat_replay", "YouTube chat: error 500. Retrying."),
+    for (what, message, requests) in [
+        ("video", "error 500", 1),
+        ("comments", "Twitch chat: error 500. Retrying.", 2),
+        ("get_live_chat_replay", "YouTube chat: error 500. Retrying.", 6), // three places at once
     ] {
         let net = start(Platform::Twitch, Sites { broken: vec![what], ..Sites::load(1) }, json!({})).await;
         until(message, || text("status") == message).await;
-        assert!(net.count(what) <= 3, "asks again only after a while");
+        assert!(net.count(what) <= requests + 1, "asks again only after a while");
     }
     let mut net = Sites::load(1);
     let id = net.id(Platform::YouTube);
@@ -249,6 +249,21 @@ async fn strangers_cannot_put_code_into_the_page() {
     assert_eq!(count("#log script, #log [onerror], #log [src='x'], #log [src^='javascript'], #log [style]"), 0);
     sleep(200).await;
     assert_ne!(document().title(), "evil");
+}
+
+#[wasm_bindgen_test]
+async fn says_when_the_sync_may_be_off() {
+    // As if the connection to YouTube failed all the time: every message is late by another amount.
+    let mut net = Sites::load(1);
+    for (i, m) in net.youtube["chat"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let item = &mut m["replayChatItemAction"]["actions"][0]["addChatItemAction"]["item"]["liveChatTextMessageRenderer"];
+        if let Some(t) = item["timestampUsec"].as_str().and_then(|t| t.parse::<i64>().ok()) {
+            item["timestampUsec"] = json!((t + (i as i64 * 7 % 40) * 1_000_000).to_string());
+        }
+    }
+    start(Platform::Twitch, net, json!({})).await;
+    until("not sure", || text("status") == "Both chats, but the sync may be off here.").await;
+    until("both chats are there", || count("#log .tw") > 0 && count("#log .yt") > 0).await;
 }
 
 #[wasm_bindgen_test]
@@ -314,6 +329,7 @@ async fn only_so_many_messages_are_kept() {
     in_sync().await;
     let msg = |i: i64| ChatMsg {
         clock: Clock(i),
+        at: Pos(0),
         platform: Platform::Twitch,
         id: i.to_string(),
         author: "a".into(),
@@ -322,7 +338,7 @@ async fn only_so_many_messages_are_kept() {
         body: vec![Span::Text(i.to_string())],
         kind: Kind::Normal,
     };
-    let look = view::Look { badges: &Badges::new(), emotes: None, zero: Clock(0) };
+    let look = view::Look { badges: &Badges::new(), emotes: None, page: None };
     let all: Vec<_> = (0..4_000).map(msg).collect();
     view::append(all.iter(), &look, true);
     assert_eq!(count("#log div"), 250);

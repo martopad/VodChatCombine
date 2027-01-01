@@ -58,12 +58,12 @@ pub fn twitch_guesses(author: &str, description: &str) -> Vec<String> {
 
 /// Milliseconds two VODs were being recorded at the same time.
 pub fn overlap(a: &Vod, b: &Vod) -> i64 {
-    (a.end().min(b.end()) - a.start.max(b.start)).max(0)
+    (a.end().min(b.end()) - a.start().max(b.start())).max(0)
 }
 
 /// Same stream? Most of the shorter one must fall inside the longer.
 pub fn same_stream(a: &Vod, b: &Vod) -> bool {
-    overlap(a, b) * 10 >= a.len.min(b.len) * 8 && overlap(a, b) > 0
+    overlap(a, b) * 10 >= a.time.len.min(b.time.len) * 8 && overlap(a, b) > 0
 }
 
 /// Could a listed YouTube video be from `start..end`? Its age text is coarse, so allow slack.

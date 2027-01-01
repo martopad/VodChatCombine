@@ -138,7 +138,7 @@ fn looks_through_a_long_list() {
     assert_eq!(net.count("browse"), 1);
     // Ages are rough, so a list that ends at about the right time is not the end.
     let now = net.now;
-    net.now = Now(open(&net, Twitch).vod().start.0 + 14 * 86_400_000 + 43_200_000);
+    net.now = Now(open(&net, Twitch).vod().start().0 + 14 * 86_400_000 + 43_200_000);
     net.asked.borrow_mut().clear();
     assert_eq!(search(&net, Twitch, None), None);
     assert_eq!(net.count("browse"), 2);
