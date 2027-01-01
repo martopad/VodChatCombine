@@ -1,6 +1,7 @@
 //! The few browser features the panel uses.
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use vcc_core::api::{Ask, Net};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Document, Headers, HtmlElement, RequestCredentials, RequestInit, Response, Window};
@@ -65,28 +66,33 @@ pub fn save(key: String, value: Option<String>) {
     });
 }
 
-/// Requests carry no cookies, so they are never tied to the user's accounts.
-pub async fn fetch(url: &str, client_id: Option<&str>, body: Option<&Value>) -> Result<Value, String> {
-    let run = async {
-        let (init, headers) = (RequestInit::new(), Headers::new()?);
-        init.set_credentials(RequestCredentials::Omit);
-        init.set_signal(Some(&AbortSignal::timeout_with_u32(15_000)));
-        if let Some(b) = body {
-            init.set_method("POST");
-            headers.set("Content-Type", "application/json")?;
-            init.set_body(&JsValue::from_str(&b.to_string()));
+/// Asks the two sites through the browser.
+pub struct Fetch;
+
+impl Net for Fetch {
+    /// Requests carry no cookies, so they are never tied to the user's accounts.
+    async fn ask(&self, ask: Ask) -> Result<Value, String> {
+        let run = async {
+            let (init, headers) = (RequestInit::new(), Headers::new()?);
+            init.set_credentials(RequestCredentials::Omit);
+            init.set_signal(Some(&AbortSignal::timeout_with_u32(15_000)));
+            if let Some(b) = ask.body {
+                init.set_method("POST");
+                headers.set("Content-Type", "application/json")?;
+                init.set_body(&JsValue::from_str(&b.to_string()));
+            }
+            if let Some(c) = ask.client_id {
+                headers.set("Client-ID", c)?;
+            }
+            init.set_headers(&headers);
+            let r: Response = JsFuture::from(window().fetch_with_str_and_init(&ask.url, &init)).await?.dyn_into()?;
+            let text = JsFuture::from(r.text()?).await?.as_string().unwrap_or_default();
+            Ok::<_, JsValue>((r.status(), text))
+        };
+        let (status, text) = run.await.map_err(|_| "no connection".to_string())?;
+        if status != 200 {
+            return Err(format!("error {status}"));
         }
-        if let Some(c) = client_id {
-            headers.set("Client-ID", c)?;
-        }
-        init.set_headers(&headers);
-        let r: Response = JsFuture::from(window().fetch_with_str_and_init(url, &init)).await?.dyn_into()?;
-        let text = JsFuture::from(r.text()?).await?.as_string().unwrap_or_default();
-        Ok::<_, JsValue>((r.status(), text))
-    };
-    let (status, text) = run.await.map_err(|_| "no connection".to_string())?;
-    if status != 200 {
-        return Err(format!("error {status}"));
+        serde_json::from_str(&text).map_err(|_| "unreadable answer".into())
     }
-    serde_json::from_str(&text).map_err(|_| "unreadable answer".into())
 }

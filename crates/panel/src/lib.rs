@@ -1,15 +1,16 @@
 //! The combined chat panel. Runs in an extension page placed over the site's own chat.
-mod api;
 mod browser;
 mod view;
 
-use browser::{background, document, el, now, save, sleep};
+use browser::{Fetch, background, document, el, now, save, sleep};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use vcc_core::{
+    api::{self, Ask, Net},
     emotes::Emotes,
     feed::{Feed, Store, drawable},
+    pair::{self, Watching},
     switch::{AutoMode, Cmd, PlayerState, Side, Switcher},
     twitch::Badges,
     *,
@@ -208,11 +209,9 @@ impl App {
         if self.b.locate(other, clock).is_none() {
             return format!("{} has no video of this part.", other.name());
         }
-        if let Some((v, _)) = self.b.locate(Platform::YouTube, clock) {
-            if self.no_chat.contains(&v.id) {
-                let end = if self.unsure { "and the video was edited, so sync may be off." } else { "so sync is approximate." };
-                return format!("YouTube has no chat replay, {end}");
-            }
+        if self.b.locate(Platform::YouTube, clock).is_some_and(|(v, _)| self.no_chat.contains(&v.id)) {
+            let end = if self.unsure { "and the video was edited, so sync may be off." } else { "so sync is approximate." };
+            return format!("YouTube has no chat replay, {end}");
         }
         "Both chats, in sync".into()
     }
@@ -295,19 +294,12 @@ fn load_chat(app: &Shared) {
         let Some(req) = req else { continue };
         let app = app.clone();
         spawn_local(async move {
-            let result = async {
-                let mut token = app.borrow().continuations.get(&req.vod).cloned();
-                if req.platform == Platform::YouTube && token.is_none() {
-                    token = api::youtube_continuation(&req.vod).await?;
-                    match &token {
-                        Some(t) => drop(app.borrow_mut().continuations.insert(req.vod.clone(), t.clone())),
-                        None => return Ok(None),
-                    }
-                }
-                api::chat(&req, token.as_deref()).await.map(Some)
-            }
-            .await;
+            let mut token = app.borrow().continuations.get(&req.vod).cloned();
+            let result = api::chat(&Fetch, &req, &mut token).await;
             let a = &mut *app.borrow_mut();
+            if let Some(t) = token {
+                a.continuations.insert(req.vod.clone(), t);
+            }
             match result {
                 Ok(Some(pages)) => a.feeds[i].apply(&req, pages, &mut a.b, &mut a.store),
                 Ok(None) => {
@@ -331,11 +323,8 @@ async fn pair(app: Shared) {
         a.feed(other).restart();
         (a.host, a.host_id.clone())
     };
-    let result = match host {
-        Platform::Twitch => pair_twitch(&app, &id).await,
-        Platform::YouTube => pair_youtube(&app, &id).await,
-    };
-    let login = {
+    let result = pair_up(&app, host, &id).await;
+    let vod = {
         let mut a = app.borrow_mut();
         a.searching = false;
         a.note = match result {
@@ -352,110 +341,46 @@ async fn pair(app: Shared) {
         a.b.vods.iter().find(|v| v.platform == Platform::Twitch).map(|v| v.id.clone())
     };
     // Badges and emotes belong to the Twitch channel, whichever site we are on.
-    if let Some(vod) = login {
-        if let Ok(info) = api::twitch_video(&vod).await {
-            app.borrow_mut().emotes_for = Some(info.owner_id);
-            if let Some(b) = api::badges(&info.owner).await {
-                let mut a = app.borrow_mut();
-                a.badges = b;
-                a.redraw();
-            }
+    if let Some(vod) = vod
+        && let Ok(info) = api::twitch_video(&Fetch, &vod).await
+    {
+        app.borrow_mut().emotes_for = Some(info.owner_id);
+        if let Some(b) = api::badges(&Fetch, &info.owner).await {
+            let mut a = app.borrow_mut();
+            a.badges = b;
+            a.redraw();
         }
     }
     load_emotes(app).await;
 }
 
+/// Where a VOD linked by hand is saved.
 fn override_key(host: Platform, id: &str) -> String {
     format!("match:{}:{id}", host.name())
 }
-
-async fn pair_twitch(app: &Shared, id: &str) -> Result<(), String> {
-    let info = api::twitch_video(id).await?;
-    let vod = info.vod.clone();
-    {
-        let mut a = app.borrow_mut();
-        a.streamer = info.owner.clone();
-        a.add_vods(vec![vod.clone()]);
-    }
-    let (chosen, known) = {
-        let a = app.borrow();
-        (a.saved.get(&override_key(Platform::Twitch, id)).cloned(), a.saved.get(&format!("youtube-of:{}", info.owner)).cloned())
-    };
-    let mut found = vec![];
-    if let Some(yt) = chosen {
-        found.push(api::youtube_video(&yt).await.map_err(|e| format!("The linked video cannot be used: {e}."))?);
-    } else {
-        let mut tried: Vec<String> = vec![];
-        // The remembered channel, then links on the Twitch profile, then the same name on YouTube.
-        let links = info.youtube_links.iter().cloned().chain([format!("https://www.youtube.com/@{}", info.owner)]);
-        for source in known.map(Ok).into_iter().chain(links.map(Err)) {
-            let channel = match source {
-                Ok(c) => Some(c),
-                Err(url) => api::youtube_channel(&url).await,
-            };
-            let Some(c) = channel.filter(|c| !tried.contains(c)) else { continue };
-            found = api::matching_youtube(&c, &vod).await;
-            tried.push(c);
-            if !found.is_empty() {
-                break;
-            }
-        }
-    }
-    let Some(first) = found.first().cloned() else { return Ok(()) };
-    {
-        let mut a = app.borrow_mut();
-        a.unsure = found.iter().any(|f| f.edited);
-        if !first.channel.is_empty() {
-            a.remember(format!("youtube-of:{}", info.owner), first.channel.clone());
-            a.remember(format!("twitch-of:{}", first.channel), info.owner.clone());
-        }
-        a.add_vods(found.into_iter().map(|f| f.vod).collect());
-    }
-    // The stream may continue in other Twitch VODs.
-    let parts = api::twitch_videos(&info.owner).await.into_iter().filter(|v| link::same_stream(v, &first.vod)).collect();
-    app.borrow_mut().add_vods(parts);
-    Ok(())
+/// Where a streamer's channel on the other site is saved.
+fn channel_key(site: Platform, channel: &str) -> String {
+    format!("{}-of:{channel}", site.other().name().to_lowercase())
 }
 
-async fn pair_youtube(app: &Shared, id: &str) -> Result<(), String> {
-    let info = api::youtube_video(id).await?;
-    {
-        let mut a = app.borrow_mut();
-        a.streamer = info.channel.clone();
-        a.unsure = info.edited;
-        a.add_vods(vec![info.vod.clone()]);
-    }
+async fn pair_up(app: &Shared, host: Platform, id: &str) -> Result<(), String> {
+    let page = Watching::open(&Fetch, host, id).await?;
     let (chosen, known) = {
-        let a = app.borrow();
-        (a.saved.get(&override_key(Platform::YouTube, id)).cloned(), a.saved.get(&format!("twitch-of:{}", info.channel)).cloned())
+        let mut a = app.borrow_mut();
+        a.streamer = page.channel().into();
+        a.unsure = matches!(&page, Watching::YouTube(y) if y.edited);
+        a.add_vods(vec![page.vod().clone()]);
+        (a.saved.get(&override_key(host, id)).cloned(), a.saved.get(&channel_key(host, page.channel())).cloned())
     };
-    let (mut login, mut parts) = (String::new(), vec![]);
-    if let Some(tw) = chosen {
-        let t = api::twitch_video(&tw).await.map_err(|e| format!("The linked VOD cannot be used: {e}."))?;
-        parts = api::twitch_videos(&t.owner)
-            .await
-            .into_iter()
-            .filter(|v| v.id != t.vod.id && link::same_stream(v, &info.vod))
-            .collect();
-        parts.push(t.vod);
-        login = t.owner;
-    } else {
-        for name in known.into_iter().chain(link::twitch_guesses(&info.author, &info.description)) {
-            parts = api::twitch_videos(&name).await.into_iter().filter(|v| link::same_stream(v, &info.vod)).collect();
-            if !parts.is_empty() {
-                login = name;
-                break;
-            }
-        }
-    }
-    if parts.is_empty() {
-        return Ok(());
-    }
+    let Some(found) = pair::find(&Fetch, &page, chosen, known, now()).await? else { return Ok(()) };
     let mut a = app.borrow_mut();
-    a.streamer = login.clone();
-    a.remember(format!("twitch-of:{}", info.channel), login.clone());
-    a.remember(format!("youtube-of:{login}"), info.channel);
-    a.add_vods(parts);
+    a.unsure = found.unsure;
+    a.streamer.clone_from(&found.twitch_name);
+    if !found.youtube_channel.is_empty() {
+        a.remember(channel_key(Platform::Twitch, &found.twitch_name), found.youtube_channel.clone());
+        a.remember(channel_key(Platform::YouTube, &found.youtube_channel), found.twitch_name);
+    }
+    a.add_vods(found.vods);
     Ok(())
 }
 
@@ -468,7 +393,7 @@ async fn load_emotes(app: Shared) {
         a.emotes_for.clone().unwrap_or_default()
     };
     let urls = emotes::urls(&user);
-    let answers = api::join(urls.iter().map(|u| browser::fetch(u, None, None)).collect()).await;
+    let answers = api::join(urls.into_iter().map(|url| Fetch.ask(Ask { url, client_id: None, body: None }))).await;
     let mut a = app.borrow_mut();
     for j in answers.into_iter().flatten() {
         emotes::add(&mut a.emotes, &j);
@@ -544,11 +469,9 @@ fn wire(app: &Shared) {
     });
     on("less", "click", app, |app, _| nudge(app, -500));
     on("more", "click", app, |app, _| nudge(app, 500));
-    on("hide", "click", app, |app, _| {
-        let app = app.clone();
-        spawn_local(async move {
+    on("hide", "click", app, |_, _| {
+        spawn_local(async {
             let _ = background::<bool>(&json!({"op":"run","cmds":[{"cmd":"hide"}]})).await;
-            drop(app);
         });
     });
     on("pair", "submit", app, |app, e| {
