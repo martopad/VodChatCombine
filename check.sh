@@ -1,5 +1,5 @@
 #!/bin/sh
-# Every check that must pass before a commit.
+# Every check that must pass before a commit. GitHub runs the same ones.
 # Checks whose tools are missing are skipped; with --all they fail instead.
 set -eu
 cd "$(dirname "$0")"

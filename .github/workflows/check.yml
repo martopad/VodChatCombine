@@ -1,0 +1,63 @@
+# Runs check.sh on every push and pull request, and once a week in case a library turns out to have a problem.
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: Checks and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools
+          key: tools-${{ hashFiles('Cargo.lock') }}
+      - name: Install the compiler and cargo-deny
+        run: |
+          rustup toolchain install
+          curl -sSfL -o "$RUNNER_TEMP/deny.tar.gz" https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/deny.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C ~/.cargo/bin --strip-components=1 --wildcards '*/cargo-deny'
+      - name: Check
+        run: ./check.sh --all
+      - name: Build the extension and let Mozilla's tool look at it
+        run: |
+          ./build.sh
+          npx --yes web-ext@10.10.0 lint --self-hosted --source-dir=dist/extension
+
+  mutants:
+    name: Would the tests notice a bug in the changed lines?
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the compiler and cargo-mutants
+        run: |
+          rustup toolchain install
+          curl -sSfL -o "$RUNNER_TEMP/mutants.tar.gz" https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz
+          echo "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e  $RUNNER_TEMP/mutants.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/mutants.tar.gz" -C ~/.cargo/bin cargo-mutants
+      - name: Plant bugs in the changed lines
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          git diff "$BEFORE" HEAD -- crates/core/src > "$RUNNER_TEMP/changes.diff"
+          cargo mutants --in-diff "$RUNNER_TEMP/changes.diff" --jobs 3 --no-times
