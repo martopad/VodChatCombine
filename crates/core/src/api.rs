@@ -26,7 +26,8 @@ async fn yt(net: &impl Net, endpoint: &str, body: Value) -> Result<Value, String
 }
 
 pub async fn twitch_video(net: &impl Net, id: &str) -> Result<twitch::VideoInfo, String> {
-    twitch::parse_video(&gql(net, twitch::video_query(id)).await?).ok_or("this VOD is not available".into())
+    let gone = || "this VOD is not available".to_string();
+    twitch::parse_video(&gql(net, twitch::video_query(id).ok_or_else(gone)?).await?).ok_or_else(gone)
 }
 /// A channel's recent VODs; none if the channel does not exist.
 pub async fn twitch_videos(net: &impl Net, login: &str) -> Vec<Vod> {
@@ -73,7 +74,8 @@ async fn youtube_continuation(net: &impl Net, id: &str) -> Result<Option<String>
 pub async fn chat(net: &impl Net, req: &Request, token: &mut Option<String>) -> Result<Option<Vec<Page>>, String> {
     let pages = match req.platform {
         Platform::Twitch => {
-            twitch::parse_chat(&gql(net, twitch::chat_query(&req.vod, &req.positions)).await?, req.positions.len())?
+            let query = twitch::chat_query(&req.vod, &req.positions).ok_or("this VOD is not available")?;
+            twitch::parse_chat(&gql(net, query).await?, req.positions.len())?
         }
         Platform::YouTube => {
             if token.is_none() {

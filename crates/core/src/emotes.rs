@@ -94,5 +94,21 @@ mod tests {
         assert!(matches!(&out[1], Span::Image { name, .. } if name == "SteerR"));
         assert_eq!(out[2], t(" now SteerRx "));
         assert!(matches!(&out[3], Span::Image { url, .. } if url.contains("betterttv")));
+        assert_eq!(apply(&[t("SteerR")], &m).len(), 1, "no empty text around it");
+    }
+
+    #[test]
+    fn ids_cannot_change_the_address() {
+        let mut m = Emotes::new();
+        for id in ["", "../x", "a?b"] {
+            add(&mut m, &json!({"emotes":[{"id":id,"name":"a"}]}));
+            add(&mut m, &json!([{"id":id,"code":"b"}]));
+        }
+        assert!(m.is_empty());
+        assert_eq!(urls("123").len(), 6);
+        assert!(urls("123")[3..].iter().all(|u| u.ends_with("/123")));
+        for bad in ["", "1/2"] {
+            assert_eq!(urls(bad).len(), 3, "only the emotes that work everywhere");
+        }
     }
 }

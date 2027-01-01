@@ -180,6 +180,9 @@ mod tests {
         assert_eq!(at(1315), None, "gap between two parts");
         assert_eq!(at(2000), Some(("2", 325)));
         assert_eq!(at(4000), Some(("4", 1007)));
+        assert!(b.has(Twitch) && b.has(YouTube));
+        let only = Broadcast { vods: vec![vod(YouTube, "yt", 0, 1)], nudge: 0 };
+        assert!(only.has(YouTube) && !only.has(Twitch));
         // Twitch started first, so YouTube has nothing for its opening minute.
         assert!(b.locate(YouTube, b.clock(Twitch, "0", 10_000).unwrap()).is_none());
     }

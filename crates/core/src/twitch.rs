@@ -11,6 +11,10 @@ const RECORDED_AT_LAG: i64 = 1_700;
 
 const VOD_FIELDS: &str = "id title recordedAt lengthSeconds muteInfo{mutedSegmentConnection{nodes{offset duration}}}";
 
+/// Whole seconds as milliseconds. None for anything that cannot be a position in a video.
+fn secs(v: &Value) -> Option<i64> {
+    Some(i64::from(i32::try_from(v.as_i64()?).ok()?) * 1000)
+}
 fn is_id(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
@@ -19,8 +23,11 @@ fn is_login(s: &str) -> bool {
 }
 
 /// Several positions of one VOD in a single request. Paging by cursor is blocked by Twitch.
-pub fn chat_query(vod: &str, positions: &[i64]) -> Value {
-    assert!(is_id(vod));
+/// None if the id is not a valid one, as for the other queries.
+pub fn chat_query(vod: &str, positions: &[i64]) -> Option<Value> {
+    if !is_id(vod) {
+        return None;
+    }
     let parts: String = positions
         .iter()
         .enumerate()
@@ -31,7 +38,7 @@ pub fn chat_query(vod: &str, positions: &[i64]) -> Value {
             )
         })
         .collect();
-    json!({ "query": format!("query{{{parts}}}") })
+    Some(json!({ "query": format!("query{{{parts}}}") }))
 }
 
 pub fn parse_chat(j: &Value, count: usize) -> Result<Vec<Page>, String> {
@@ -47,12 +54,11 @@ fn parse_page(video: &Value) -> Result<Page, String> {
     let mut page = Page { more: c["pageInfo"]["hasNextPage"] == true, lo: i64::MAX, ..Page::default() };
     let mut starts = vec![];
     for n in edges.iter().map(|e| &e["node"]) {
-        let (Some(id), Some(clock), Some(off)) =
-            (n["id"].as_str(), n["createdAt"].as_str().and_then(parse_iso), n["contentOffsetSeconds"].as_i64())
+        let (Some(id), Some(clock), Some(pos)) =
+            (n["id"].as_str(), n["createdAt"].as_str().and_then(parse_iso), secs(&n["contentOffsetSeconds"]))
         else {
             continue;
         };
-        let pos = off * 1000;
         page.lo = page.lo.min(pos);
         page.hi = page.hi.max(pos);
         starts.push(clock - pos);
@@ -111,9 +117,10 @@ pub struct VideoInfo {
     pub youtube_links: Vec<String>,
 }
 
-pub fn video_query(vod: &str) -> Value {
-    assert!(is_id(vod));
-    json!({ "query": format!("query{{video(id:\"{vod}\"){{{VOD_FIELDS} owner{{id login channel{{socialMedias{{url}}}}}}}}}}") })
+pub fn video_query(vod: &str) -> Option<Value> {
+    is_id(vod).then(|| {
+        json!({ "query": format!("query{{video(id:\"{vod}\"){{{VOD_FIELDS} owner{{id login channel{{socialMedias{{url}}}}}}}}}}") })
+    })
 }
 
 pub fn parse_video(j: &Value) -> Option<VideoInfo> {
@@ -134,7 +141,7 @@ pub fn parse_video(j: &Value) -> Option<VideoInfo> {
     })
 }
 
-/// A channel's recent VODs, newest first. None if the name is not a valid one.
+/// A channel's recent VODs, newest first.
 pub fn videos_query(login: &str) -> Option<Value> {
     is_login(login).then(|| {
         json!({ "query": format!("query{{user(login:\"{login}\"){{videos(first:100,type:ARCHIVE,sort:TIME){{edges{{node{{{VOD_FIELDS}}}}}}}}}}}") })
@@ -153,14 +160,14 @@ fn parse_vod(v: &Value) -> Option<Vod> {
         id: v["id"].as_str()?.into(),
         title: v["title"].as_str().unwrap_or_default().into(),
         start: parse_iso(v["recordedAt"].as_str()?)? + RECORDED_AT_LAG,
-        len: v["lengthSeconds"].as_i64()? * 1000,
+        len: secs(&v["lengthSeconds"])?,
         muted: merge_ranges(
             muted
                 .into_iter()
                 .flatten()
                 .filter_map(|m| {
-                    let at = m["offset"].as_i64()? * 1000;
-                    Some(at..at + m["duration"].as_i64()? * 1000)
+                    let at = secs(&m["offset"])?;
+                    Some(at..at + secs(&m["duration"])?)
                 })
                 .collect(),
         ),
@@ -246,8 +253,40 @@ mod tests {
     }
 
     #[test]
-    fn names_cannot_inject_into_queries() {
-        assert!(videos_query("ann\"){id}").is_none());
-        assert!(videos_query("Cohh_Carnage1").is_some());
+    fn nothing_can_be_smuggled_into_queries() {
+        for bad in ["", "ann\"){id}", "a b", "é"] {
+            assert!(videos_query(bad).is_none() && badges_query(bad).is_none(), "{bad}");
+        }
+        assert!(videos_query("Ann_1").is_some() && badges_query("Ann_1").is_some());
+        for bad in ["", "1\"){id}", "1a"] {
+            assert!(video_query(bad).is_none() && chat_query(bad, &[0]).is_none(), "{bad}");
+        }
+        let q = chat_query("12", &[61_500, -5]).unwrap()["query"].to_string();
+        assert!(q.contains("contentOffsetSeconds:61)") && q.contains("contentOffsetSeconds:0)"), "{q}");
+    }
+
+    #[test]
+    fn nothing_can_be_smuggled_into_the_page() {
+        for (id, ok) in [("25", true), ("emotesv2_3f7c", true), ("", false), ("../x", false), ("a\"b", false)] {
+            let span = parse_fragment(&json!({"text":"Kappa","emote":{"emoteID":id}}));
+            assert_eq!(matches!(span, Some(Span::Image { .. })), ok, "{id}");
+        }
+        for (color, ok) in [("#00ff7F", true), ("#00ff7", false), ("000ff7F", false), ("#00ff7G", false), ("#00ff7F0", false)] {
+            assert_eq!(is_hex_color(color), ok, "{color}");
+        }
+    }
+
+    #[test]
+    fn start_is_the_closest_message() {
+        let start = |clocks: &[i64]| {
+            let at = |s: i64| format!("2026-12-31T00:00:{s:02}Z");
+            let edges: Vec<_> = clocks.iter().map(|c| node("m", &at(*c), 10)).collect();
+            let j = json!({"data":{"p0":{"comments":{"edges":edges}}}});
+            let day = parse_iso("2026-12-31T00:00:00Z").unwrap();
+            parse_chat(&j, 1).unwrap()[0].start.map(|s| (s - day) / 1000 + 10)
+        };
+        assert_eq!(start(&[22, 21, 20, 21]), Some(20), "positions are rounded down, so the smallest is the closest");
+        assert_eq!(start(&[20, 30, 31, 32, 50]), Some(31), "not a plain recording");
+        assert_eq!(start(&[]), None);
     }
 }

@@ -164,7 +164,7 @@ pub fn parse_player(j: &Value) -> Option<VideoInfo> {
     let started = parse_iso(live["startTimestamp"].as_str()?)?;
     let ended = parse_iso(live["endTimestamp"].as_str()?)?;
     let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
-    let len = d["lengthSeconds"].as_str().or(m["lengthSeconds"].as_str())?.parse::<i64>().ok()? * 1000;
+    let len = i64::from(d["lengthSeconds"].as_str().or(m["lengthSeconds"].as_str())?.parse::<u32>().ok()?) * 1000;
     Some(VideoInfo {
         vod: Vod {
             platform: Platform::YouTube,
@@ -218,7 +218,7 @@ fn parse_age(s: &str) -> Option<(i64, i64)> {
     let s = s.strip_suffix(" ago")?;
     let at = s.find(|c: char| c.is_ascii_digit())?;
     let digits = s[at..].bytes().take_while(u8::is_ascii_digit).count();
-    let n: i64 = s[at..at + digits].parse().ok()?;
+    let n = i64::from(s[at..at + digits].parse::<u16>().ok()?);
     let unit = match s[at + digits..].trim() {
         u if u.starts_with("mo") => 30 * 24 * 60,
         u if u.starts_with('y') => 365 * 24 * 60,
@@ -264,22 +264,79 @@ mod tests {
             act("20000","liveChatTextMessageRenderer",msg("b","1000020000000")),
             act("30000","liveChatPaidMessageRenderer",paid), act("31000","liveChatSponsorshipsGiftPurchaseAnnouncementRenderer",gift)]}}});
         let p = parse_chat(&j).unwrap();
-        assert_eq!((p.lo, p.hi, p.msgs.len()), (0, 31_000, 5));
+        assert_eq!((p.lo, p.hi, p.more, p.msgs.len()), (0, 31_000, true, 5));
         assert_eq!(p.start, Some(1_000_000_050 + CHAT_BIAS));
         assert_eq!(p.msgs[1].body[1], Span::Text("🪐".into()));
         assert!(matches!(&p.msgs[1].body[2], Span::Image { name, .. } if name == ":wave:"));
         assert_eq!(p.msgs[1].badges, [Badge::Role("Moderator".into())]);
         assert_eq!(p.msgs[3].kind, Kind::Highlight("$5.00".into()));
         assert_eq!((p.msgs[4].author.as_str(), &p.msgs[4].kind), ("@cat", &Kind::Highlight("Sent 5 gift memberships".into())));
+        // Two messages near the end of a video.
+        let j = json!({"continuationContents":{"liveChatContinuation":{"actions":[
+            act("9000","liveChatTextMessageRenderer",msg("a","1000009000000")), act("8000","liveChatTextMessageRenderer",msg("b","1000008000000"))]}}});
+        assert_eq!(parse_chat(&j).map(|p| (p.lo, p.hi)), Ok((8_000, 9_000)));
+        let j = json!({"continuationContents":{"liveChatContinuation":{}}});
+        assert_eq!(parse_chat(&j).map(|p| (p.lo, p.hi, p.start)), Ok((0, 0, None)));
+        assert_eq!(parse_chat(&json!({"error":{"message":"busy"}})), Err("busy".into()));
+    }
+
+    #[test]
+    fn memberships() {
+        let item = |head: &str, text: &str| json!({"id":"m","timestampUsec":"1000","authorName":{"simpleText":"@bob"},head:{"runs":[{"text":text}]}});
+        for head in ["headerPrimaryText", "headerSubtext"] {
+            let m = parse_item("liveChatMembershipItemRenderer", &item(head, "Member for 5 months")).unwrap();
+            assert_eq!(m.kind, Kind::Highlight("Member for 5 months".into()));
+        }
+        assert_eq!(parse_item("liveChatPlaceholderItemRenderer", &item("headerSubtext", "")), None);
+    }
+
+    #[test]
+    fn emoji() {
+        let run = |id: &str, custom: Value, image: Value| {
+            parse_run(&json!({"emoji":{"emojiId":id,"isCustomEmoji":custom,"image":image}}))
+        };
+        let image = json!({"thumbnails":[{"url":"https://a/1"}]});
+        assert_eq!(run("😂", Value::Null, image.clone()), Some(Span::Text("😂".into())));
+        for (id, custom) in [("UC1/2", Value::Null), ("x", json!(true))] {
+            assert!(matches!(run(id, custom, image.clone()), Some(Span::Image { .. })), "{id}");
+        }
+        assert_eq!(run("UC1/2", json!(true), json!({"thumbnails":[{"url":"javascript:x"}]})), Some(Span::Text("UC1/2".into())));
+    }
+
+    #[test]
+    fn requests() {
+        let b = chat_body("tok", 61_500);
+        assert_eq!((&b["continuation"], &b["currentPlayerState"]["playerOffsetMs"]), (&json!("tok"), &json!("61500")));
+        assert_eq!(chat_body("tok", -5)["currentPlayerState"]["playerOffsetMs"], "0");
+        assert_eq!(b["context"]["client"]["clientVersion"], CLIENT_VERSION);
     }
 
     #[test]
     fn ages() {
-        const D: i64 = 86_400_000;
-        assert_eq!(parse_age("Streamed 13d ago"), Some((13 * D, 14 * D)));
-        assert_eq!(parse_age("Streamed 2 weeks ago"), Some((14 * D, 21 * D)));
-        assert_eq!(parse_age("Streamed 1mo ago"), Some((30 * D, 60 * D)));
-        assert_eq!(parse_age("178K views"), None);
+        const MIN: i64 = 60_000;
+        const DAY: i64 = 1440 * MIN;
+        for (text, unit) in [
+            ("seconds", 0),
+            ("minutes", MIN),
+            ("min", MIN),
+            ("h", 60 * MIN),
+            ("hours", 60 * MIN),
+            ("d", DAY),
+            ("days", DAY),
+            ("w", 7 * DAY),
+            ("weeks", 7 * DAY),
+            ("mo", 30 * DAY),
+            ("months", 30 * DAY),
+            ("y", 365 * DAY),
+            ("years", 365 * DAY),
+        ] {
+            for s in [format!("Streamed 13 {text} ago"), format!("Streamed 13{text} ago")] {
+                assert_eq!(parse_age(&s), Some((13 * unit, 14 * unit)), "{s}");
+            }
+        }
+        for bad in ["178K views", "Streamed 5 ages ago", "Streamed ago", "13 days", "Streamed 99999999999999999999 years ago"] {
+            assert_eq!(parse_age(bad), None, "{bad}");
+        }
     }
 
     #[test]
