@@ -98,6 +98,9 @@ needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
 - **Would the tests notice a bug?** `cargo mutants` (from [cargo-mutants](https://mutants.rs)) plants about
   900 small bugs in the core, one at a time, and lists those that no test notices. It takes a few minutes.
   GitHub does it for changed lines only.
+- **New versions:** once a month, GitHub opens one pull request that updates the libraries, the compiler and
+  GitHub's actions, and runs the checks on it. The versions of cargo-deny, cargo-mutants and web-ext in the
+  workflows have to be raised by hand.
 - **A longer random search:** `PROPTEST_CASES=100000 cargo test --release -p vcc-core`
 
 ## Licence
