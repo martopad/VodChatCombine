@@ -1,0 +1,23 @@
+# Runs sites.sh once a week. Twitch and YouTube can change at any time, and no test here would notice.
+name: Sites
+on:
+  schedule:
+    - cron: "41 6 * * 3"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+jobs:
+  sites:
+    name: Does the sync still work on the real sites?
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the compiler
+        run: rustup toolchain install
+      - name: Try the latest VODs of some streamers
+        run: ./sites.sh
