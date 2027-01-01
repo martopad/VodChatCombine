@@ -7,8 +7,6 @@ use crate::{
 use serde_json::{Value, json};
 
 pub const CLIENT_VERSION: &str = "2.20261222.00.00";
-/// Chat timestamps put YouTube's start this much too early. Measured by matching audio.
-pub const CHAT_BIAS: i64 = 1_200;
 /// `startTimestamp` is this much later than the (corrected) start that chat implies.
 const METADATA_LAG: i64 = 4_000;
 /// Opens the "Live" tab of a channel.
@@ -154,6 +152,16 @@ pub struct VideoInfo {
     pub edited: bool,
 }
 
+/// Chat puts a video's start this much too early. That depends on the delay that the streamer has chosen.
+/// Measured by matching the sound of 31 streams with their Twitch VODs.
+fn chat_bias(latency: Option<&str>) -> i64 {
+    match latency {
+        Some("MDE_STREAM_OPTIMIZATIONS_RENDERER_LATENCY_NORMAL") => -1_800,
+        Some("MDE_STREAM_OPTIMIZATIONS_RENDERER_LATENCY_ULTRA_LOW") => 2_100,
+        _ => 1_200, // low
+    }
+}
+
 /// None if the video was not a live stream, or is still live.
 pub fn parse_player(j: &Value) -> Option<VideoInfo> {
     let (d, m) = (&j["videoDetails"], &j["microformat"]["playerMicroformatRenderer"]);
@@ -167,7 +175,7 @@ pub fn parse_player(j: &Value) -> Option<VideoInfo> {
             platform: Platform::YouTube,
             id: d["videoId"].as_str().or(m["externalVideoId"].as_str())?.into(),
             title: d["title"].as_str().map_or_else(|| text(&m["title"]), Into::into),
-            time: Timeline::new(started - METADATA_LAG, len, Some(CHAT_BIAS)),
+            time: Timeline::new(started - METADATA_LAG, len, Some(chat_bias(d["latencyClass"].as_str()))),
             muted: vec![],
             has_chat: false,
         },
@@ -354,8 +362,15 @@ mod tests {
         let mut j = json!({"videoDetails":{"videoId":"lDqR9cHtAH8","title":"T","lengthSeconds":"23626","channelId":"UC1","author":"Ann","shortDescription":"d"},
             "microformat":{"playerMicroformatRenderer":{"liveBroadcastDetails":{"startTimestamp":"2026-12-31T13:05:17+00:00","endTimestamp":"2026-12-31T19:38:51+00:00"}}}});
         let v = parse_player(&j).unwrap();
-        assert_eq!(v.vod.start(), parse_iso("2026-12-31T13:05:13Z").unwrap());
-        assert!(!v.edited);
+        let start = parse_iso("2026-12-31T13:05:13Z").unwrap();
+        assert_eq!((v.vod.start(), v.edited), (start, false));
+        // Chat corrects that, depending on the delay of the stream.
+        for (mode, bias) in [("NORMAL", -1_800), ("LOW", 1_200), ("ULTRA_LOW", 2_100)] {
+            j["videoDetails"]["latencyClass"] = json!(format!("MDE_STREAM_OPTIMIZATIONS_RENDERER_LATENCY_{mode}"));
+            let mut time = parse_player(&j).unwrap().vod.time;
+            time.hear(&[], (1..9).map(|i| (Pos(i * 60_000), start + i * 60_000)));
+            assert_eq!(time.clock(Pos(0)), start + bias, "{mode}");
+        }
         j["videoDetails"]["lengthSeconds"] = json!("20000");
         assert!(parse_player(&j).unwrap().edited);
         j["microformat"] = Value::Null;

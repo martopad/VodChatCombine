@@ -87,7 +87,7 @@ needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
 | Tests | What they check |
 |-------|-----------------|
 | `crates/core/src` | Each part by itself. Chat loading and switching also face random chats and random users. |
-| `crates/core/tests` | The whole sync, from a link to matching positions, on recordings of three real streams. |
+| `crates/core/tests` | The whole sync, from a link to matching positions, on recordings of four real streams. |
 | `crates/panel/src/tests.rs` | The whole panel in a real Firefox. Only the two sites, the two players and Firefox's extension functions are stand-ins. |
 
 - **Has a site changed?** `cargo run -p vcc-core --example live -- <link to a VOD> <position in seconds>`

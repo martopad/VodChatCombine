@@ -28,13 +28,19 @@ fn offset(b: &Broadcast, net: &Sites, pos: Pos) -> f64 {
 
 #[test]
 fn sync_matches_the_sound() {
-    // The true offsets were measured by matching the sound of the two videos.
-    for (stream, pos, truth) in [(1, Pos(7_200_000), 2.15), (2, Pos(3_600_000), 1.80), (3, Pos(7_200_000), -4.05)] {
+    // The true offsets were measured by matching the sound of the two videos. Then how far off the result may
+    // be, before and after chat is loaded.
+    for (stream, pos, truth, times, chat) in [
+        (1, Pos(7_200_000), 2.15, 1., 0.3),
+        (2, Pos(3_600_000), 1.80, 1., 0.3),
+        (3, Pos(7_200_000), -4.05, 1., 0.3),
+        (4, Pos(14_000_000), 5.97, 4., 0.6), // the only one with "ultra low" delay
+    ] {
         let net = Sites::load(stream);
         let mut b = Broadcast { vods: vec![open(&net, Twitch).vod().clone()], nudge: 0 };
         b.vods.extend(search(&net, Twitch, None).unwrap().vods.into_iter().filter(|v| v.platform == YouTube));
         let by_times = offset(&b, &net, pos);
-        assert!((by_times - truth).abs() < 1., "stream {stream}: {by_times} instead of {truth} before any chat is loaded");
+        assert!((by_times - truth).abs() < times, "stream {stream}: {by_times} instead of {truth} before any chat is loaded");
         let mut store = Store::default();
         for p in [Twitch, YouTube] {
             let clock = b.clock(Twitch, &net.id(Twitch), pos).unwrap();
@@ -43,13 +49,13 @@ fn sync_matches_the_sound() {
             assert!(store.between(Clock(0), net.now.ago(0)).any(|m| m.platform == p), "stream {stream}: no chat from {p:?}");
         }
         let by_chat = offset(&b, &net, pos);
-        assert!((by_chat - truth).abs() < 0.3, "stream {stream}: {by_chat} instead of {truth}");
+        assert!((by_chat - truth).abs() < chat, "stream {stream}: {by_chat} instead of {truth}");
     }
 }
 
 #[test]
 fn finds_the_match_from_either_site() {
-    for stream in 1..=3 {
+    for stream in 1..=4 {
         let net = Sites::load(stream);
         for site in [Twitch, YouTube] {
             let found = search(&net, site, None).unwrap();
