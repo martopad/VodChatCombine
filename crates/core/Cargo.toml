@@ -3,6 +3,7 @@ name = "vcc-core"
 description = "Timelines, chat parsing, chat loading and switching logic. No browser code."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 serde.workspace = true

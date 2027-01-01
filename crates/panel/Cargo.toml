@@ -3,6 +3,7 @@ name = "vcc-panel"
 description = "The chat panel, compiled to WebAssembly."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib"]

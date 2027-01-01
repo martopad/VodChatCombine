@@ -72,3 +72,7 @@ hand. It is there so that installed copies can update themselves if releases are
 | `extension/background.js` | Carries messages, and lets the panel talk to YouTube. |
 
 [DESIGN.md](DESIGN.md) explains how syncing works, which requests are made, and why it is built this way.
+
+## Licence
+
+[MIT](LICENSE)
