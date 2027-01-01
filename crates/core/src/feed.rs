@@ -155,11 +155,20 @@ impl Feed {
             }
         }
         let mut cover = first;
+        let mut last = None;
         let mut finished = false;
         for (i, mut p) in pages.into_iter().enumerate() {
-            // Twitch rounds to whole seconds, so pages that only touch may have messages between them.
-            if i > 0 && (p.msgs.is_empty() || p.lo >= cover) {
-                break; // perhaps a hole: ask again from `cover`
+            if i > 0 {
+                // Twitch rounds to whole seconds. So where pages only touch, messages may be missing between
+                // them, unless both have the same one, or there is no second in between to ask for.
+                let joined =
+                    p.msgs.iter().any(|m| last.as_ref() == Some(&m.id)) || req.positions[i] - req.positions[i - 1] <= 1_000;
+                if p.msgs.is_empty() || (p.lo >= cover && !joined) {
+                    break; // perhaps a hole: ask again from `cover`
+                }
+            }
+            if p.hi >= cover {
+                last = p.msgs.last().map(|m| m.id.clone());
             }
             let ahead = p.hi - req.positions[i];
             if ahead > 0 {

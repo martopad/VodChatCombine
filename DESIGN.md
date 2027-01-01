@@ -154,10 +154,12 @@ Header `Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko` (the Twitch website's own pub
 - **Page by offset only.** Asking by `cursor` fails with `failed integrity check`. The next
   request uses the last offset received. Pages overlap, so drop repeats by message `id`.
 - A page holds up to 59 messages. Ten requests can go in one POST (354 messages in 0.5 s).
-- If a page does not get past the requested second, move on one second. I estimate this only
-  happens above about 35 messages per second; the busiest chat I sampled had 6.
-- Positions are whole seconds, so a page that begins in the same second as the last one ended may still
-  miss messages in between. Only treat pages as joined if they overlap.
+- For about three seconds in a row, Twitch sends the same page. In the busiest chat I sampled (10 messages
+  per second), it often ended in the very second that was asked for. Then move on one second.
+- Positions are whole seconds, so where one page ends in the second in which the next begins, messages may
+  be missing in between. Only treat them as joined if they have a message in common, or if there is no
+  second in between to ask for.
+- In that chat, I also saw pages with up to 31 messages missing inside. The pages next to them had those.
 - Asking for a position past the end makes Twitch answer the whole request with `service error`.
 - Asked too often (about 12 such requests in two seconds), Twitch sends pages with no messages and
   `hasNextPage: false` for some 6 seconds, and no error. Otherwise even the last page of a VOD has messages
@@ -291,7 +293,7 @@ Permissions: `storage`, `webNavigation`, `declarativeNetRequestWithHostAccess`, 
   notice when a site changes, though; `cargo run -p vcc-core --example live` does.
 - Not tested on the real sites: ads inside an embedded player, and ads on Twitch; an embedded player
   while signed in (expect YouTube Premium and Twitch Turbo not to carry over, because Firefox
-  isolates logins inside embeds); fullscreen; chats faster than 6 messages per second; Firefox's
+  isolates logins inside embeds); fullscreen; chats faster than 10 messages per second; Firefox's
   default autoplay blocking for the YouTube embed (it passed for the Twitch embed).
 
 ## 11. Not built yet

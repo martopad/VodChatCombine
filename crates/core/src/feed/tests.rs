@@ -118,6 +118,30 @@ fn too_fast_chat_still_moves_forward() {
     }
 }
 
+/// In very fast chats, pages often end in the second in which the next one begins.
+#[test]
+fn pages_that_only_touch() {
+    // Ten messages per second.
+    let page = |some: Range<i64>| {
+        let at = |i: i64| Pos(i / 10 * 1_000);
+        let msgs = some.clone().map(|i| ChatMsg { at: at(i), id: i.to_string(), ..msg(Twitch, Clock(i * 100)) });
+        Page { lo: at(some.start), hi: at(some.end - 1), more: true, msgs: msgs.collect() }
+    };
+    for (what, places, pages, to) in [
+        ("the second begins earlier", [10, 13], [90..135, 125..160], 15),
+        ("both have the same message", [10, 13], [90..135, 134..160], 15),
+        ("something may be missing", [10, 13], [90..135, 135..160], 13),
+        ("there is nothing in between to ask for", [10, 11], [90..135, 135..160], 15),
+    ] {
+        let mut b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7_200)], nudge: 0 };
+        let (mut f, mut s) = (Feed::new(Twitch), Store::default());
+        let mut r = f.plan(&b, &mut s, Clock(40_000), Now(0), &[]).unwrap();
+        r.positions = places.map(|p| Pos(p * 1_000)).into();
+        f.apply(&r, pages.map(page).into(), &mut b, &mut s, Now(0));
+        assert_eq!(f.to, Clock(to * 1_000), "{what}");
+    }
+}
+
 #[test]
 fn quiet_chat_needs_few_requests() {
     for platform in [Twitch, YouTube] {
