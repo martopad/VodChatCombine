@@ -4,6 +4,8 @@ description = "Timelines, chat parsing, chat loading and switching logic. No bro
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
 serde.workspace = true
