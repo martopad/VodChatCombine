@@ -1,5 +1,8 @@
 //! Keeps the right stretch of chat loaded around the moment being watched.
-use crate::model::*;
+use crate::{
+    model::*,
+    time::{Clock, Now, Pos},
+};
 use std::collections::BTreeMap;
 
 const BEHIND: i64 = 30_000;
@@ -14,8 +17,8 @@ const MAX_BATCH: i64 = 8;
 pub struct Request {
     pub platform: Platform,
     pub vod: String,
-    /// Positions to ask for, in order. More than one only for Twitch.
-    pub positions: Vec<i64>,
+    /// What to ask for, in order. More than one only for Twitch.
+    pub positions: Vec<Pos>,
     generation: u32,
 }
 
@@ -23,15 +26,15 @@ pub struct Request {
 #[derive(Debug)]
 pub struct Feed {
     pub platform: Platform,
-    pub from: i64,
-    pub to: i64,
+    pub from: Clock,
+    pub to: Clock,
     started: bool,
     generation: u32,
     busy: bool,
     /// How much time one page covers, learned as we go.
     span: i64,
     failures: u32,
-    retry_at: i64,
+    retry_at: Now,
     pub error: Option<String>,
 }
 
@@ -39,14 +42,14 @@ impl Feed {
     pub fn new(platform: Platform) -> Self {
         Self {
             platform,
-            from: 0,
-            to: 0,
+            from: Clock(0),
+            to: Clock(0),
             started: false,
             generation: 0,
             busy: false,
             span: 10_000,
             failures: 0,
-            retry_at: 0,
+            retry_at: Now(0),
             error: None,
         }
     }
@@ -56,16 +59,15 @@ impl Feed {
         self.started = false;
     }
 
-    /// What to fetch next, if anything. `now` is the real current time, used to pace retries;
-    /// `no_chat` lists VODs known to have no chat.
-    pub fn plan(&mut self, b: &Broadcast, store: &mut Store, clock: i64, now: i64, no_chat: &[String]) -> Option<Request> {
+    /// What to fetch next, if anything. `now` paces retries; `no_chat` lists VODs known to have no chat.
+    pub fn plan(&mut self, b: &Broadcast, store: &mut Store, clock: Clock, now: Now, no_chat: &[String]) -> Option<Request> {
         if !self.started || clock < self.from || clock > self.to + JUMP {
             self.started = true;
             self.generation += 1; // answers still on their way are for the old spot
             self.busy = false;
             self.from = clock - BEHIND;
             self.to = self.from;
-            self.retry_at = 0;
+            self.retry_at = Now(0);
             store.clear(self.platform);
         }
         if self.busy || now < self.retry_at || self.to >= clock + AHEAD {
@@ -86,7 +88,7 @@ impl Feed {
             return None;
         };
         self.to = self.to.max(vod.start);
-        let pos = self.to - vod.start;
+        let pos = vod.pos(self.to);
         let step = (self.span * 7 / 10).max(1_000);
         let count = match self.platform {
             Platform::Twitch => ((clock + AHEAD - self.to) / step + 1).clamp(1, MAX_BATCH),
@@ -96,7 +98,7 @@ impl Feed {
         Some(Request {
             platform: self.platform,
             vod: vod.id.clone(),
-            positions: (0..count).map(|i| pos + i * step).filter(|p| *p < vod.len).collect(),
+            positions: (0..count).map(|i| pos + i * step).filter(|p| vod.contains(*p)).collect(),
             generation: self.generation,
         })
     }
@@ -138,11 +140,11 @@ impl Feed {
             // Nothing newer came back: either more messages than fit in one second, or silence.
             cover = first + if req.platform == Platform::Twitch { 1_000 } else { 10_000 };
         }
-        let reached = if finished { vod.end() } else { vod.start + cover };
+        let reached = if finished { vod.end() } else { vod.clock(cover) };
         self.to = self.to.max(reached);
     }
 
-    pub fn fail(&mut self, req: &Request, error: String, now: i64) {
+    pub fn fail(&mut self, req: &Request, error: String, now: Now) {
         if req.generation != self.generation {
             return;
         }
@@ -157,7 +159,7 @@ impl Feed {
 }
 
 /// Sorted by time; the platform and id break ties and weed out repeats.
-type Key = (i64, Platform, String);
+type Key = (Clock, Platform, String);
 
 #[derive(Debug, Default)]
 pub struct Store {
@@ -171,19 +173,19 @@ impl Store {
     fn clear(&mut self, p: Platform) {
         self.msgs.retain(|k, _| k.1 != p);
     }
-    fn trim(&mut self, p: Platform, before: i64) {
+    fn trim(&mut self, p: Platform, before: Clock) {
         self.msgs.retain(|k, _| k.1 != p || k.0 >= before);
     }
     /// Messages with `after < clock <= until`, oldest first.
-    pub fn between(&self, after: i64, until: i64) -> impl DoubleEndedIterator<Item = &ChatMsg> {
-        let key = |c: i64| (c, Platform::Twitch, String::new());
+    pub fn between(&self, after: Clock, until: Clock) -> impl DoubleEndedIterator<Item = &ChatMsg> {
+        let key = |c: Clock| (c, Platform::Twitch, String::new());
         self.msgs.range(key(after + 1)..key((until + 1).max(after + 1))).map(|(_, m)| m)
     }
 }
 
 /// The stretch that can be drawn without one platform missing from it. A feed that is failing
 /// does not hold up the other.
-pub fn drawable(feeds: &[Feed], clock: i64) -> (i64, i64) {
+pub fn drawable(feeds: &[Feed], clock: Clock) -> (Clock, Clock) {
     let ok = || feeds.iter().filter(|f| f.error.is_none() && f.started);
     let from = ok().map(|f| f.from).max().unwrap_or(clock);
     let to = ok().map(|f| f.to).min().unwrap_or(clock);

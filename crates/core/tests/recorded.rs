@@ -20,7 +20,7 @@ fn ids(found: &Found) -> Vec<&str> {
 }
 
 /// How much further into the YouTube video the same moment is, in seconds.
-fn offset(b: &Broadcast, net: &Sites, pos: i64) -> f64 {
+fn offset(b: &Broadcast, net: &Sites, pos: Pos) -> f64 {
     let clock = b.clock(Twitch, &net.id(Twitch), pos).unwrap();
     (b.locate(YouTube, clock).unwrap().1 - pos) as f64 / 1000.
 }
@@ -28,7 +28,7 @@ fn offset(b: &Broadcast, net: &Sites, pos: i64) -> f64 {
 #[test]
 fn sync_matches_the_sound() {
     // The true offsets were measured by matching the sound of the two videos.
-    for (stream, pos, truth) in [(1, 7_200_000, 2.15), (2, 3_600_000, 1.80), (3, 7_200_000, -4.05)] {
+    for (stream, pos, truth) in [(1, Pos(7_200_000), 2.15), (2, Pos(3_600_000), 1.80), (3, Pos(7_200_000), -4.05)] {
         let net = Sites::load(stream);
         let mut b = Broadcast { vods: vec![open(&net, Twitch).vod().clone()], nudge: 0 };
         b.vods.extend(search(&net, Twitch, None).unwrap().vods.into_iter().filter(|v| v.platform == YouTube));
@@ -39,7 +39,7 @@ fn sync_matches_the_sound() {
             let clock = b.clock(Twitch, &net.id(Twitch), pos).unwrap();
             let mut feed = Feed::new(p);
             now_or_never(load_chat(&net, &mut feed, &mut b, &mut store, clock)).unwrap();
-            assert!(store.between(0, net.now).any(|m| m.platform == p), "stream {stream}: no chat from {p:?}");
+            assert!(store.between(Clock(0), net.now.ago(0)).any(|m| m.platform == p), "stream {stream}: no chat from {p:?}");
         }
         let by_chat = offset(&b, &net, pos);
         assert!((by_chat - truth).abs() < 0.3, "stream {stream}: {by_chat} instead of {truth}");
@@ -137,7 +137,7 @@ fn looks_through_a_long_list() {
     assert_eq!(net.count("browse"), 1);
     // Ages are rough, so a list that ends at about the right time is not the end.
     let now = net.now;
-    net.now = open(&net, Twitch).vod().start + 14 * 86_400_000 + 43_200_000;
+    net.now = Now(open(&net, Twitch).vod().start.0 + 14 * 86_400_000 + 43_200_000);
     net.asked.borrow_mut().clear();
     assert_eq!(search(&net, Twitch, None), None);
     assert_eq!(net.count("browse"), 2);
@@ -181,7 +181,7 @@ fn a_video_without_chat_does_not_hold_up_the_other() {
     net.youtube["next"][&id] = json!({ "contents": { "twoColumnWatchNextResults": { "conversationBar": {} } } });
     let mut b = Broadcast { vods: vec![open(&net, YouTube).vod().clone()], nudge: 0 };
     let mut feed = Feed::new(YouTube);
-    let clock = b.clock(YouTube, &id, 7_200_000).unwrap();
+    let clock = b.clock(YouTube, &id, Pos(7_200_000)).unwrap();
     now_or_never(load_chat(&net, &mut feed, &mut b, &mut Store::default(), clock)).unwrap();
     assert_eq!((net.count("next"), net.count("get_live_chat_replay")), (1, 0));
     assert!(drawable(&[feed], clock).1 >= clock);
@@ -204,7 +204,7 @@ fn errors_are_reported_or_worked_around() {
     for (what, site) in [("comments", Twitch), ("next", YouTube), ("get_live_chat_replay", YouTube)] {
         let net = with(what);
         let mut b = Broadcast { vods: vec![open(&net, site).vod().clone()], nudge: 0 };
-        let clock = b.clock(site, &net.id(site), 7_200_000).unwrap();
+        let clock = b.clock(site, &net.id(site), Pos(7_200_000)).unwrap();
         let result = now_or_never(load_chat(&net, &mut Feed::new(site), &mut b, &mut Store::default(), clock));
         assert_eq!(result, Err("error 500".into()), "{what}");
     }

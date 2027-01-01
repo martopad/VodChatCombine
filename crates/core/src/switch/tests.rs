@@ -12,13 +12,13 @@ const LONG: i64 = 14_000;
 struct Fake {
     p: PlayerState,
     /// Its page is still opening until then: it reports nothing and hears nothing.
-    opens: i64,
+    opens: Now,
     /// Cannot play until then, and ignores being told to.
-    loads: i64,
+    loads: Now,
     /// Seeking until then.
-    seeks: i64,
+    seeks: Now,
     /// A seek it has yet to notice: where to, when, and until when it will take.
-    jump: Option<(f64, i64, i64)>,
+    jump: Option<(f64, Now, Now)>,
     /// Milliseconds of advert left, and the video's position under it.
     advert: i64,
     under: f64,
@@ -31,9 +31,10 @@ struct Fake {
 impl Fake {
     fn new(site: Platform, id: &str, t: f64) -> Self {
         let p = PlayerState { site, id: id.into(), t, paused: false, ready: true, ad: false, vol: 0.6, muted: false };
-        Self { p, opens: 0, loads: 0, seeks: 0, jump: None, advert: 0, under: 0., stumble: None, refuses: false }
+        let (opens, loads, seeks) = (Now(0), Now(0), Now(0));
+        Self { p, opens, loads, seeks, jump: None, advert: 0, under: 0., stumble: None, refuses: false }
     }
-    fn step(&mut self, now: i64) {
+    fn step(&mut self, now: Now) {
         if let Some((t, _, until)) = self.jump.take_if(|(_, at, _)| now > *at) {
             *(if self.p.ad { &mut self.under } else { &mut self.p.t }) = t;
             self.seeks = until;
@@ -60,7 +61,7 @@ impl Fake {
         }
     }
     /// Plays on for `lag` as if nothing happened, and then needs `takes` to play from there.
-    fn seek(&mut self, t: f64, now: i64, lag: i64, takes: i64) {
+    fn seek(&mut self, t: f64, now: Now, lag: i64, takes: i64) {
         if self.p.ad {
             self.under = t;
         } else if lag > 0 {
@@ -76,7 +77,7 @@ impl Fake {
 
 /// The page's player, the embedded one, and a clock that moves in small steps.
 struct Sim {
-    now: i64,
+    now: Now,
     host: Fake,
     partner: Option<Fake>,
     /// How the next embedded player behaves. `load`: None if it never loads.
@@ -100,9 +101,9 @@ impl Sim {
     /// YouTube runs from clock 998 s to 3998 s.
     fn new(host: Platform, t: f64) -> Self {
         let mut tw = vod(Twitch, "t", 1000, 3600);
-        tw.muted.push(600_000..780_000);
+        tw.muted.push(Pos(600_000)..Pos(780_000));
         Self {
-            now: 1_000_000,
+            now: Now(1_000_000),
             host: Fake::new(host, if host == Twitch { "t" } else { "y" }, t),
             partner: None,
             load: Some(2_500),
@@ -129,7 +130,7 @@ impl Sim {
     }
     fn run(&mut self, ms: i64) {
         for _ in 0..ms / STEP {
-            self.now += STEP;
+            self.now = self.now + STEP;
             self.host.step(self.now);
             if let Some(f) = &mut self.partner {
                 f.step(self.now);
@@ -166,7 +167,7 @@ impl Sim {
                 Cmd::Mount { site, id, t } => {
                     let mut f = Fake::new(site, &id, t);
                     (f.p.paused, f.p.ready, f.p.muted) = (true, false, true);
-                    (f.opens, f.loads) = (now + self.load.unwrap_or(1_000) / 2, self.load.map_or(i64::MAX, |l| now + l));
+                    (f.opens, f.loads) = (now + self.load.unwrap_or(1_000) / 2, self.load.map_or(Now(i64::MAX), |l| now + l));
                     (f.advert, f.stumble) = (self.advert, self.stumble);
                     (self.partner, self.shown) = (Some(f), false);
                 }
@@ -229,7 +230,7 @@ fn manual_switch_keeps_the_moment_and_the_volume() {
         s.run(3_000);
         assert_eq!((s.s.moving_to(host), s.s.in_motion()), (None, false));
         assert!(s.shown && s.host.p.paused && !s.partner().paused);
-        let start = if host == Twitch { 1_000_000 } else { 998_000 };
+        let start = Clock(if host == Twitch { 1_000_000 } else { 998_000 });
         assert!((s.s.clock().unwrap() - (start + 106_000)).abs() < 500);
         assert_eq!((s.partner().vol, s.partner().muted), (0.6, false));
         s.run(10_000);
@@ -404,7 +405,7 @@ fn a_reloaded_panel_picks_up_where_it_was() {
         s.run(1_000);
         s.hint();
         let want = if shown { Twitch } else { YouTube };
-        assert!((s.s.clock().unwrap() - 1_107_000).abs() < 2_000);
+        assert!((s.s.clock().unwrap() - Clock(1_107_000)).abs() < 2_000);
         s.ask(want);
         s.run(1_500);
         assert_eq!((s.shown, s.mounts(), s.problem()), (!shown, 1, None));
@@ -470,7 +471,7 @@ fn works_with_youtube_as_the_page() {
 #[test]
 fn a_short_stretch_of_sound_is_not_worth_returning_for() {
     let mut s = Sim::new(Twitch, 590.);
-    s.b.vods[0].muted.push(790_000..970_000);
+    s.b.vods[0].muted.push(Pos(790_000)..Pos(970_000));
     s.run(15_000);
     assert!(s.shown);
     for _ in 0..390 {
@@ -485,7 +486,7 @@ fn never_leaves_the_page_by_itself() {
     // The sound comes back in a part of the stream that is on another Twitch page.
     let mut s = Sim::new(Twitch, 590.);
     s.b.vods = vec![vod(Twitch, "t", 0, 700), vod(Twitch, "t2", 700, 900), vod(YouTube, "y", 0, 3000)];
-    s.b.vods[0].muted.push(600_000..700_000);
+    s.b.vods[0].muted.push(Pos(600_000)..Pos(700_000));
     s.run(200_000);
     assert!(s.shown && s.opened.is_none());
 }
@@ -493,7 +494,7 @@ fn never_leaves_the_page_by_itself() {
 #[test]
 fn choosing_twitch_in_a_muted_part_is_respected() {
     let mut s = Sim::new(Twitch, 650.);
-    s.b.vods[0].muted.push(900_000..1_080_000);
+    s.b.vods[0].muted.push(Pos(900_000)..Pos(1_080_000));
     s.run(6_000);
     assert!(s.shown);
     s.ask(Twitch);
@@ -826,7 +827,7 @@ fn commands_as_javascript_sees_them() {
     for (cmd, want) in [
         (Cmd::Mount { site: YouTube, id: "y".into(), t: 1.5 }, r#"{"cmd":"mount","site":"youtube","id":"y","t":1.5}"#),
         (Cmd::Show { on: true }, r#"{"cmd":"show","on":true}"#),
-        (seek(Partner, 2_500), r#"{"cmd":"seek","side":"partner","t":2.5}"#),
+        (seek(Partner, Pos(2_500)), r#"{"cmd":"seek","side":"partner","t":2.5}"#),
         (Cmd::Play { side: Host }, r#"{"cmd":"play","side":"host"}"#),
         (Cmd::Pause { side: Host }, r#"{"cmd":"pause","side":"host"}"#),
         (Cmd::Audio { side: Host, vol: 0.5, muted: true }, r#"{"cmd":"audio","side":"host","vol":0.5,"muted":true}"#),
@@ -972,7 +973,7 @@ proptest! {
 
         for site in [YouTube, Twitch, YouTube, Twitch] {
             // Near the ends, one site has no video.
-            if !s.s.clock().is_some_and(|c| (1_010_000..3_900_000).contains(&c)) {
+            if !s.s.clock().is_some_and(|c| (Clock(1_010_000)..Clock(3_900_000)).contains(&c)) {
                 break;
             }
             for _ in 0..2 {

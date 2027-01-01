@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use vcc_core::{
-    Platform,
+    Now, Platform,
     api::{Ask, Net},
 };
 
@@ -10,7 +10,7 @@ pub struct Sites {
     pub twitch: Value,
     pub youtube: Value,
     /// When it was recorded.
-    pub now: i64,
+    pub now: Now,
     /// What was asked for, such as "videos" or "player".
     pub asked: RefCell<Vec<String>>,
     /// What to answer with an error instead.
@@ -24,7 +24,7 @@ impl Sites {
         let text = [include_str!("stream1.json"), include_str!("stream2.json"), include_str!("stream3.json")][stream - 1];
         let mut j: Value = serde_json::from_str(text).expect("a recording");
         Self {
-            now: j["recorded"].as_i64().expect("a recording"),
+            now: Now(j["recorded"].as_i64().expect("a recording")),
             twitch: j["twitch"].take(),
             youtube: j["youtube"].take(),
             asked: RefCell::default(),

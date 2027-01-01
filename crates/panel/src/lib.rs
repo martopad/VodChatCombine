@@ -68,7 +68,7 @@ struct App {
     emotes: Emotes,
     emotes_for: Option<String>,
     /// Chat is on screen up to this moment.
-    drawn: Option<i64>,
+    drawn: Option<Clock>,
     follow: bool,
     searching: bool,
     note: String,
@@ -180,7 +180,7 @@ impl App {
     fn draw(&mut self) {
         let Some(clock) = self.switcher.clock() else { return };
         let (from, to) = drawable(&self.feeds, clock);
-        let zero = self.b.get(self.host, &self.host_id).map_or(0, |v| v.start);
+        let zero = self.b.get(self.host, &self.host_id).map_or(Clock(0), |v| v.start);
         let look = view::Look { badges: &self.badges, emotes: self.settings.emotes.then_some(&self.emotes), zero };
         // Jumped: back by more than jitter, or ahead past what is loaded.
         let after = match self.drawn {

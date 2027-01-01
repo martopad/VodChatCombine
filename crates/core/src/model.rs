@@ -1,3 +1,4 @@
+use crate::time::{Clock, Pos};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -37,26 +38,37 @@ pub struct Vod {
     pub platform: Platform,
     pub id: String,
     pub title: String,
-    /// Clock time of position 0.
-    pub start: i64,
+    /// When its position 0 was broadcast.
+    pub start: Clock,
     pub len: i64,
-    /// Positions Twitch has silenced; sorted, neighbours merged.
-    pub muted: Vec<Range<i64>>,
+    /// What Twitch has silenced; sorted, neighbours merged.
+    pub muted: Vec<Range<Pos>>,
     pub source: StartSource,
 }
 
 impl Vod {
-    pub fn end(&self) -> i64 {
+    pub fn end(&self) -> Clock {
         self.start + self.len
     }
+    /// When this place in the video was broadcast.
+    pub fn clock(&self, pos: Pos) -> Clock {
+        self.start + pos.0
+    }
+    /// Where in the video this moment is. Check with `contains` whether there is a video of it.
+    pub fn pos(&self, clock: Clock) -> Pos {
+        Pos(clock - self.start)
+    }
+    pub fn contains(&self, pos: Pos) -> bool {
+        (0..self.len).contains(&pos.0)
+    }
     /// Link to the normal page at a position.
-    pub fn url(&self, pos: i64) -> String {
+    pub fn url(&self, pos: Pos) -> String {
         page_url(self.platform, &self.id, pos)
     }
 }
 
-pub fn page_url(platform: Platform, id: &str, pos: i64) -> String {
-    let s = pos.max(0) / 1000;
+pub fn page_url(platform: Platform, id: &str, pos: Pos) -> String {
+    let s = pos.whole_secs();
     match platform {
         Platform::Twitch => {
             format!("https://www.twitch.tv/videos/{id}?t={}h{}m{}s", s / 3600, s / 60 % 60, s % 60)
@@ -86,14 +98,15 @@ impl Broadcast {
     fn shift(&self, platform: Platform) -> i64 {
         if platform == Platform::YouTube { self.nudge } else { 0 }
     }
-    pub fn clock(&self, platform: Platform, id: &str, pos: i64) -> Option<i64> {
-        Some(self.get(platform, id)?.start + pos - self.shift(platform))
+    /// The moment shown at this position of a VOD.
+    pub fn clock(&self, platform: Platform, id: &str, pos: Pos) -> Option<Clock> {
+        Some(self.get(platform, id)?.clock(pos) - self.shift(platform))
     }
     /// The VOD and position showing this moment, or None if that platform has no video of it.
-    pub fn locate(&self, platform: Platform, clock: i64) -> Option<(&Vod, i64)> {
+    pub fn locate(&self, platform: Platform, clock: Clock) -> Option<(&Vod, Pos)> {
         self.vods.iter().filter(|v| v.platform == platform).find_map(|v| {
-            let pos = clock - v.start + self.shift(platform);
-            (0..v.len).contains(&pos).then_some((v, pos))
+            let pos = v.pos(clock + self.shift(platform));
+            v.contains(pos).then_some((v, pos))
         })
     }
 }
@@ -129,7 +142,7 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatMsg {
-    pub clock: i64,
+    pub clock: Clock,
     pub platform: Platform,
     pub id: String,
     pub author: String,
@@ -143,11 +156,11 @@ pub struct ChatMsg {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub msgs: Vec<ChatMsg>,
-    pub lo: i64,
-    pub hi: i64,
+    pub lo: Pos,
+    pub hi: Pos,
     pub more: bool,
     /// Start of the VOD as implied by this page's timestamps.
-    pub start: Option<i64>,
+    pub start: Option<Clock>,
 }
 
 #[cfg(test)]
@@ -156,7 +169,7 @@ pub(crate) fn vod(platform: Platform, id: &str, start_s: i64, len_s: i64) -> Vod
         platform,
         id: id.into(),
         title: String::new(),
-        start: start_s * 1000,
+        start: Clock(start_s * 1000),
         len: len_s * 1000,
         muted: vec![],
         source: StartSource::Chat,
@@ -175,7 +188,10 @@ mod tests {
         let mut vods = vec![vod(YouTube, "yt", 0, 4227)];
         vods.extend(parts.iter().enumerate().map(|(i, p)| vod(Twitch, &i.to_string(), p.0, p.1)));
         let b = Broadcast { vods, nudge: 0 };
-        let at = |s: i64| b.locate(Twitch, b.clock(YouTube, "yt", s * 1000).unwrap()).map(|(v, p)| (v.id.as_str(), p / 1000));
+        let at = |s: i64| {
+            let clock = b.clock(YouTube, "yt", Pos(s * 1000)).unwrap();
+            b.locate(Twitch, clock).map(|(v, p)| (v.id.as_str(), p.whole_secs()))
+        };
         assert_eq!(at(0), Some(("0", 69)));
         assert_eq!(at(1315), None, "gap between two parts");
         assert_eq!(at(2000), Some(("2", 325)));
@@ -184,15 +200,15 @@ mod tests {
         let only = Broadcast { vods: vec![vod(YouTube, "yt", 0, 1)], nudge: 0 };
         assert!(only.has(YouTube) && !only.has(Twitch));
         // Twitch started first, so YouTube has nothing for its opening minute.
-        assert!(b.locate(YouTube, b.clock(Twitch, "0", 10_000).unwrap()).is_none());
+        assert!(b.locate(YouTube, b.clock(Twitch, "0", Pos(10_000)).unwrap()).is_none());
     }
 
     #[test]
     fn nudge_moves_youtube_only_and_round_trips() {
         let b = Broadcast { vods: vec![vod(Twitch, "t", 100, 1000), vod(YouTube, "y", 98, 1000)], nudge: 500 };
-        let clock = b.clock(Twitch, "t", 50_000).unwrap();
+        let clock = b.clock(Twitch, "t", Pos(50_000)).unwrap();
         let (y, pos) = b.locate(YouTube, clock).unwrap();
-        assert_eq!(pos, 52_500);
+        assert_eq!(pos, Pos(52_500));
         assert_eq!(b.clock(YouTube, &y.id, pos), Some(clock));
     }
 }

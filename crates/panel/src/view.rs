@@ -30,8 +30,8 @@ fn image(url: &str, name: &str, class: &str) -> Element {
 pub struct Look<'a> {
     pub badges: &'a Badges,
     pub emotes: Option<&'a Emotes>,
-    /// Clock time shown as 0:00.
-    pub zero: i64,
+    /// The moment shown as 0:00.
+    pub zero: Clock,
 }
 
 fn row(m: &ChatMsg, look: &Look) -> Element {
