@@ -25,15 +25,12 @@ The result is in `dist/extension`, and zipped as `dist/vodchatcombine.zip`.
 
 ## Install
 
-**To try it:** open `about:debugging#/runtime/this-firefox`, choose *Load Temporary Add-on*, and pick
-`dist/extension/manifest.json`. Firefox forgets it when it closes.
+**To keep it:** download the `.xpi` file from the
+[latest release](https://github.com/martopad/VodChatCombine/releases/latest) in Firefox and accept the
+prompt. If Firefox only saves the file, drag it onto a Firefox window. Updates install themselves.
 
-**To keep it:** normal Firefox only accepts signed add-ons. Mozilla signs them for free without listing
-them publicly. Make a key at <https://addons.mozilla.org/developers/addon/api/key/>, then:
-
-    npx web-ext sign --channel=unlisted --source-dir=dist/extension --api-key=... --api-secret=...
-
-Mozilla will ask for the source as well, because the extension contains compiled code.
+**To try your own build:** open `about:debugging#/runtime/this-firefox`, choose *Load Temporary Add-on*,
+and pick `dist/extension/manifest.json`. Firefox forgets it when it closes.
 
 If a switched-in video does not start, allow autoplay with sound for twitch.tv and youtube.com in
 Firefox's site permissions.
@@ -46,6 +43,21 @@ Firefox's site permissions.
 - The switched-in player is not signed in, so expect adverts there even with YouTube Premium or Turbo.
 - Requests go only to Twitch and YouTube, without your cookies. Turning on 7TV, BetterTTV and FFZ emotes
   (off by default) also contacts those three services.
+
+## Release
+
+Normal Firefox only keeps add-ons that Mozilla has signed. Pushing a version tag makes GitHub test and
+build the extension, have Mozilla sign it (unlisted, so it does not appear in the add-on store), and
+publish it as a release that installed copies update to.
+
+Once: make a key at <https://addons.mozilla.org/developers/addon/api/key/> and save its two halves as the
+repository secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`.
+
+Each time: raise `version` in `extension/manifest.json`, commit and push, then tag that commit:
+
+    git tag v0.1.0 && git push origin v0.1.0
+
+Mozilla accepts each version number only once.
 
 ## Code
 

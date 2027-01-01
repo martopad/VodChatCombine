@@ -1,0 +1,63 @@
+# Pushing a tag such as v0.1.0 builds the extension, has Mozilla sign it, and publishes it.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version and the signing key
+        env:
+          KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          version=$(jq -r .version extension/manifest.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but extension/manifest.json says $version."
+            exit 1
+          fi
+          if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
+            echo "::error::Add the repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET first."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test and build
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo test --locked -p vcc-core
+          ./build.sh
+          git archive --format=zip --output=dist/source.zip HEAD
+      - name: Sign
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          npx --yes web-ext@10.10.0 sign --no-input --channel=unlisted --source-dir=dist/extension \
+            --artifacts-dir=dist/signed --upload-source-code=dist/source.zip --approval-timeout=900000
+          mv dist/signed/*.xpi "dist/vodchatcombine-$VERSION.xpi"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          xpi="vodchatcombine-$VERSION.xpi"
+          jq --arg link "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$xpi" \
+            --arg hash "sha256:$(sha256sum "dist/$xpi" | cut -d' ' -f1)" \
+            '.version as $v | .browser_specific_settings.gecko | {addons: {(.id): {updates: [{version: $v,
+              update_link: $link, update_hash: $hash,
+              applications: {gecko: {strict_min_version: .strict_min_version}}}]}}}' \
+            extension/manifest.json > dist/updates.json
+          # A draft until both files are there, so installed copies never see half a release.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="$VERSION" \
+            -F draft=true -F generate_release_notes=true --jq .id)
+          upload() {
+            gh api --method POST -H "Content-Type: $2" --input "dist/$1" --silent \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$1"
+          }
+          upload "$xpi" application/x-xpinstall
+          upload updates.json application/json
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=true --silent
