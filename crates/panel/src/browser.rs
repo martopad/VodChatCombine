@@ -28,6 +28,14 @@ pub fn document() -> Document {
 pub fn el(id: &str) -> HtmlElement {
     document().get_element_by_id(id).unwrap_or_else(|| panic!("no #{id}")).unchecked_into()
 }
+/// A crash ends the panel, so say so instead of standing still.
+pub fn show_crash(what: &str) {
+    web_sys::console::error_1(&JsValue::from_str(&format!("VodChatCombine stopped: {what}")));
+    let status = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status"));
+    if let Some(s) = status {
+        s.set_text_content(Some("The combined chat stopped working. Reload the page to start it again."));
+    }
+}
 pub fn now() -> i64 {
     js_sys::Date::now() as i64
 }

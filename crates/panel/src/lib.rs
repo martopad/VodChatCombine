@@ -80,8 +80,9 @@ struct App {
 
 type Shared = Rc<RefCell<App>>;
 
-#[wasm_bindgen(start)]
+#[cfg_attr(not(test), wasm_bindgen(start))]
 pub fn main() {
+    std::panic::set_hook(Box::new(|info| browser::show_crash(&info.to_string())));
     spawn_local(run());
 }
 
@@ -523,3 +524,6 @@ fn wire(app: &Shared) {
         el("bottom").set_hidden(true);
     });
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests;

@@ -25,3 +25,7 @@ features = [
   "EventTarget", "Headers", "HtmlButtonElement", "HtmlElement", "HtmlInputElement", "HtmlSelectElement",
   "Node", "RequestCredentials", "RequestInit", "Response", "Window",
 ]
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["NodeList"] }
