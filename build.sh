@@ -1,28 +1,19 @@
 #!/bin/sh
-# Builds the extension into dist/. Needs Rust; installs the matching wasm-bindgen into .tools/.
+# Builds the extension into dist/. Needs Rust.
 set -eu
 cd "$(dirname "$0")"
-target=wasm32-unknown-unknown
+. ./wasm.sh
 
-if [ -d "$(rustc --print sysroot)/lib/rustlib/$target/lib" ]; then
-  cargo build --release -p vcc-panel --target $target
-else
-  # No wasm32 target installed (as on Gentoo without USE=wasm): build it from Rust's own sources.
-  echo "No $target target found; building the standard library from source." >&2
-  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER=${WASM_LD:-wasm-ld} RUSTC_BOOTSTRAP=1 \
-    cargo build --release -p vcc-panel --target $target -Z build-std=std,panic_abort
-fi
+# Keep the names of local folders out of the result, so that it is the same wherever it is built.
+export RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
+wasm_cargo build --release -p vcc-panel
 
-version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)
-bindgen=.tools/bin/wasm-bindgen
-if [ "$($bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
-  cargo install --quiet --root .tools --version "$version" --locked wasm-bindgen-cli
-fi
-
+wasm_tools
 rm -rf dist/extension
 mkdir -p dist/extension
 cp extension/* LICENSE dist/extension/
-$bindgen --target web --no-typescript --out-dir dist/extension/pkg target/$target/release/vcc_panel.wasm --out-name panel
+.tools/bin/wasm-bindgen --target web --no-typescript --out-dir dist/extension/pkg --out-name panel \
+  "${CARGO_TARGET_DIR:-target}/$target/release/vcc_panel.wasm"
 
 # The libraries in the extension are free to use, but whoever gets a copy must also get their licences.
 libraries=$(cargo tree --locked -p vcc-panel --target $target -e normal,no-proc-macro --no-dedupe --prefix none --format '{p} {r}')
