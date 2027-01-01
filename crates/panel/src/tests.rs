@@ -81,6 +81,11 @@ fn text(id: &str) -> String {
 fn count(css: &str) -> u32 {
     document().query_selector_all(css).unwrap().length()
 }
+/// When the messages on screen were written, as shown next to them.
+fn times() -> Vec<String> {
+    let rows = document().query_selector_all("#log time").unwrap();
+    (0..rows.length()).map(|i| rows.item(i).unwrap().text_content().unwrap()).collect()
+}
 fn is(id: &str, attribute: &str) -> bool {
     el(id).get_attribute(attribute).as_deref() == Some("true")
 }
@@ -111,10 +116,6 @@ async fn shows_both_chats_in_order() {
     start(Platform::Twitch, Sites::load(1), json!({})).await;
     in_sync().await;
     assert!(is("to-twitch", "aria-pressed") && !is("to-youtube", "aria-pressed"));
-    let times = || -> Vec<String> {
-        let rows = document().query_selector_all("#log time").unwrap();
-        (0..rows.length()).map(|i| rows.item(i).unwrap().text_content().unwrap()).collect()
-    };
     assert!(times()[0].starts_with("1:59:"), "starts with what was said just before");
     until("new messages arrive", || times().last().unwrap().starts_with("2:00:")).await;
     assert!(times().is_sorted(), "{:?}", times());
@@ -225,6 +226,33 @@ async fn problems_are_explained() {
     net.youtube["next"][&id] = json!({ "contents": { "twoColumnWatchNextResults": {} } });
     start(Platform::Twitch, net, json!({})).await;
     until("no chat", || text("status") == "YouTube has no chat replay, so sync is approximate." && count("#log .tw") > 0).await;
+}
+
+#[wasm_bindgen_test]
+async fn chat_waits_for_adverts() {
+    // The player then reports the advert's own time.
+    let advert = || change("host", r#"{"ad":true,"at":0}"#);
+    let over = |at| change("host", &json!({ "ad": false, "at": at }).to_string());
+    let waits = || text("status") == "Chat is paused during the advert.";
+    start(Platform::YouTube, Sites::load(1), json!({})).await;
+    advert(); // the page opens with one
+    until("the first advert", waits).await;
+    assert!(times().is_empty(), "there is no moment to show yet");
+    over(7_200);
+    in_sync().await;
+    assert!(times()[0].starts_with("1:59:"));
+
+    let before = text("log");
+    advert(); // in the middle of the video
+    until("the second advert", waits).await;
+    let during = text("log");
+    assert!(during.starts_with(&before), "stays on screen");
+    sleep(600).await;
+    assert_eq!(text("log"), during, "and stands still");
+    over(7_203);
+    until("chat goes on", || text("log").len() > during.len()).await;
+    assert!(text("log").starts_with(&during), "from where it was");
+    in_sync().await;
 }
 
 #[wasm_bindgen_test]
