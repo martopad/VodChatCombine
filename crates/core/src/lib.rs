@@ -10,6 +10,7 @@ pub mod model;
 pub mod pair;
 pub mod switch;
 pub mod time;
+pub mod timeline;
 pub mod twitch;
 pub mod youtube;
 

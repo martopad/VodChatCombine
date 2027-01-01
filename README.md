@@ -39,6 +39,8 @@ Firefox's site permissions.
 - Both sites' chat archives are undocumented. Either site can break this at any time.
 - Some YouTube VODs have no chat replay. You then get Twitch chat only, and sync is approximate. Fine-tune
   it in Settings.
+- If the streamer's connection failed during the stream, sync can be a few seconds off around that time. The
+  panel then says so.
 - The switched-in player is not signed in, so expect adverts there even with YouTube Premium or Turbo.
 - Requests go only to Twitch and YouTube, without your cookies. Turning on 7TV, BetterTTV and FFZ emotes
   (off by default) also contacts those three services.
@@ -92,7 +94,7 @@ needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
   tries the sync on the real sites, without a browser. Add a file name to save the answers as a new
   recording, with names, messages and ids replaced.
 - **Would the tests notice a bug?** `cargo mutants` (from [cargo-mutants](https://mutants.rs)) plants about
-  800 small bugs in the core, one at a time, and lists those that no test notices. It takes a few minutes.
+  900 small bugs in the core, one at a time, and lists those that no test notices. It takes a few minutes.
   GitHub does it for changed lines only.
 - **A longer random search:** `PROPTEST_CASES=100000 cargo test --release -p vcc-core`
 

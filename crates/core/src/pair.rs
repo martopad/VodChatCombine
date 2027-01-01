@@ -110,7 +110,7 @@ async fn matching_youtube(net: &impl Net, channel: &str, vod: &Vod, now: Now) ->
     // Most Twitch VODs vanish within 60 days, but some channels keep theirs for much longer.
     for _ in 0..15 {
         let Ok((list, next)) = api::youtube_streams(net, channel, token).await else { break };
-        let likely: Vec<_> = list.iter().filter(|l| plausible(l, vod.start, vod.end(), now)).collect();
+        let likely: Vec<_> = list.iter().filter(|l| plausible(l, vod.start(), vod.end(), now)).collect();
         for group in likely.chunks(8) {
             let answers = api::join(group.iter().map(|l| api::youtube_video(net, &l.id))).await;
             let found: Vec<_> = answers.into_iter().flatten().filter(|i| same_stream(vod, &i.vod)).collect();
@@ -119,7 +119,7 @@ async fn matching_youtube(net: &impl Net, channel: &str, vod: &Vod, now: Now) ->
             }
         }
         // Everything further down is older still.
-        let past = list.last().is_some_and(|l| l.age.is_some_and(|(young, _)| now.ago(young) < vod.start - DAY));
+        let past = list.last().is_some_and(|l| l.age.is_some_and(|(young, _)| now.ago(young) < vod.start() - DAY));
         if past || next.is_none() {
             break;
         }

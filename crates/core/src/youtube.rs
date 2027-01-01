@@ -2,6 +2,7 @@
 use crate::{
     model::*,
     time::{Clock, Pos, parse_iso},
+    timeline::Timeline,
 };
 use serde_json::{Value, json};
 
@@ -73,30 +74,22 @@ pub fn parse_chat(j: &Value) -> Result<Page, String> {
         return Err("YouTube sent no chat".into());
     }
     let mut page = Page { more: true, lo: Pos(i64::MAX), ..Page::default() };
-    let mut starts = vec![];
     for a in chat["actions"].as_array().into_iter().flatten().map(|a| &a["replayChatItemAction"]) {
         let Some(pos) = a["videoOffsetTimeMsec"].as_str().and_then(|s| s.parse().ok()).map(Pos) else { continue };
         page.lo = page.lo.min(pos);
         page.hi = page.hi.max(pos);
         for x in a["actions"].as_array().into_iter().flatten() {
             let Some((kind, item)) = x["addChatItemAction"]["item"].as_object().and_then(|o| o.iter().next()) else { continue };
-            let Some(msg) = parse_item(kind, item) else { continue };
-            // Messages from before the stream all sit at position 0 and say nothing about the start.
-            if pos > Pos(0) && kind == "liveChatTextMessageRenderer" {
-                starts.push(msg.clock - pos.0);
-            }
-            page.msgs.push(msg);
+            page.msgs.extend(parse_item(kind, item, pos));
         }
     }
     if page.lo == Pos(i64::MAX) {
         page.lo = Pos(0);
     }
-    starts.sort_unstable();
-    page.start = starts.get(starts.len() / 2).map(|s| *s + CHAT_BIAS);
     Ok(page)
 }
 
-fn parse_item(kind: &str, m: &Value) -> Option<ChatMsg> {
+fn parse_item(kind: &str, m: &Value, at: Pos) -> Option<ChatMsg> {
     let highlight = match kind {
         "liveChatTextMessageRenderer" => None,
         "liveChatPaidMessageRenderer" | "liveChatPaidStickerRenderer" => Some(text(&m["purchaseAmountText"])),
@@ -113,6 +106,7 @@ fn parse_item(kind: &str, m: &Value) -> Option<ChatMsg> {
     let who = if m["authorName"].is_object() { m } else { &m["header"]["liveChatSponsorshipsHeaderRenderer"] };
     Some(ChatMsg {
         clock: Clock(m["timestampUsec"].as_str()?.parse::<i64>().ok()? / 1000),
+        at,
         platform: Platform::YouTube,
         id: m["id"].as_str()?.into(),
         author: text(&who["authorName"]),
@@ -173,10 +167,9 @@ pub fn parse_player(j: &Value) -> Option<VideoInfo> {
             platform: Platform::YouTube,
             id: d["videoId"].as_str().or(m["externalVideoId"].as_str())?.into(),
             title: d["title"].as_str().map_or_else(|| text(&m["title"]), Into::into),
-            start: started - METADATA_LAG,
-            len,
+            time: Timeline::new(started - METADATA_LAG, len, Some(CHAT_BIAS)),
             muted: vec![],
-            source: StartSource::Metadata,
+            has_chat: false,
         },
         channel: d["channelId"].as_str().or(m["externalChannelId"].as_str()).unwrap_or_default().into(),
         author: s("author"),
@@ -268,7 +261,7 @@ mod tests {
             act("30000","liveChatPaidMessageRenderer",paid), act("31000","liveChatSponsorshipsGiftPurchaseAnnouncementRenderer",gift)]}}});
         let p = parse_chat(&j).unwrap();
         assert_eq!((p.lo, p.hi, p.more, p.msgs.len()), (Pos(0), Pos(31_000), true, 5));
-        assert_eq!(p.start, Some(Clock(1_000_000_050 + CHAT_BIAS)));
+        assert_eq!((p.msgs[1].at, p.msgs[1].clock), (Pos(10_000), Clock(1_000_010_050)));
         assert_eq!(p.msgs[1].body[1], Span::Text("🪐".into()));
         assert!(matches!(&p.msgs[1].body[2], Span::Image { name, .. } if name == ":wave:"));
         assert_eq!(p.msgs[1].badges, [Badge::Role("Moderator".into())]);
@@ -279,7 +272,7 @@ mod tests {
             act("9000","liveChatTextMessageRenderer",msg("a","1000009000000")), act("8000","liveChatTextMessageRenderer",msg("b","1000008000000"))]}}});
         assert_eq!(parse_chat(&j).map(|p| (p.lo, p.hi)), Ok((Pos(8_000), Pos(9_000))));
         let j = json!({"continuationContents":{"liveChatContinuation":{}}});
-        assert_eq!(parse_chat(&j).map(|p| (p.lo, p.hi, p.start)), Ok((Pos(0), Pos(0), None)));
+        assert_eq!(parse_chat(&j).map(|p| (p.lo, p.hi)), Ok((Pos(0), Pos(0))));
         assert_eq!(parse_chat(&json!({"error":{"message":"busy"}})), Err("busy".into()));
     }
 
@@ -287,10 +280,10 @@ mod tests {
     fn memberships() {
         let item = |head: &str, text: &str| json!({"id":"m","timestampUsec":"1000","authorName":{"simpleText":"@bob"},head:{"runs":[{"text":text}]}});
         for head in ["headerPrimaryText", "headerSubtext"] {
-            let m = parse_item("liveChatMembershipItemRenderer", &item(head, "Member for 5 months")).unwrap();
+            let m = parse_item("liveChatMembershipItemRenderer", &item(head, "Member for 5 months"), Pos(0)).unwrap();
             assert_eq!(m.kind, Kind::Highlight("Member for 5 months".into()));
         }
-        assert_eq!(parse_item("liveChatPlaceholderItemRenderer", &item("headerSubtext", "")), None);
+        assert_eq!(parse_item("liveChatPlaceholderItemRenderer", &item("headerSubtext", ""), Pos(0)), None);
     }
 
     #[test]
@@ -361,7 +354,7 @@ mod tests {
         let mut j = json!({"videoDetails":{"videoId":"lDqR9cHtAH8","title":"T","lengthSeconds":"23626","channelId":"UC1","author":"Ann","shortDescription":"d"},
             "microformat":{"playerMicroformatRenderer":{"liveBroadcastDetails":{"startTimestamp":"2026-12-31T13:05:17+00:00","endTimestamp":"2026-12-31T19:38:51+00:00"}}}});
         let v = parse_player(&j).unwrap();
-        assert_eq!(v.vod.start, parse_iso("2026-12-31T13:05:13Z").unwrap());
+        assert_eq!(v.vod.start(), parse_iso("2026-12-31T13:05:13Z").unwrap());
         assert!(!v.edited);
         j["videoDetails"]["lengthSeconds"] = json!("20000");
         assert!(parse_player(&j).unwrap().edited);

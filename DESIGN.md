@@ -20,17 +20,25 @@ machine unless marked as an estimate. What was *not* tested is listed in section
 
 ## 2. How syncing works
 
-Every chat message on both platforms carries two times: its position in the VOD and the real
-clock time it was sent. Subtracting one from the other gives the clock time at which the VOD
-starts, so one page of chat per platform is enough to line the two VODs up.
+Every chat message on both platforms carries the real clock time it was sent. The chat is sorted and
+revealed by clock time only, so it does not care which video is playing. What the sync has to find out
+is which clock time each place in the two videos has.
 
-    Twitch   start = min   (createdAt     - contentOffsetSeconds)     offsets are whole seconds
-    YouTube  start = median(timestampUsec - videoOffsetTimeMsec) + 1.2 s
+Both platforms say when a video began. That is good to a few seconds:
+
+    Twitch   start = recordedAt     + 1.7 s
+    YouTube  start = startTimestamp - 4 s
 
     clock time       = start + position
     YouTube position = Twitch position + (Twitch start - YouTube start)
 
-The chat is sorted and revealed by clock time only, so it does not care which video is playing.
+**YouTube's chat is more exact.** Its messages also carry their position in the video, so every single
+one tells when the video began, to a tenth of a second:
+
+    YouTube  start = median(timestampUsec - videoOffsetTimeMsec) + 1.2 s
+
+Twitch's messages have a position as well, but Twitch works it out from `recordedAt`: in 32 recordings
+the two were the same 1.7 s apart at every place. So they add nothing.
 
 The 1.2 s is a correction for a steady bias. I found it by playing both VODs side by side and
 matching the actual audio. Offsets are YouTube position minus Twitch position:
@@ -46,7 +54,30 @@ nature. Chat does not need better than this. For seamless video switching there 
 the nudge buttons, and later an automatic audio match (17 s of sound gave an unmistakable
 result: correlation 0.78-0.89, next-best candidate at most 0.33).
 
-YouTube's calculated start drifts slowly (0.6 s over 6.4 h), so recompute it from each chat page.
+**When the streamer's connection fails,** YouTube's video can lose a piece of the stream. Everything
+after it then sits earlier in the video, which is the same as a later start. Chat shows that, but not
+while the connection is failing: then the stream reaches YouTube up to two minutes late, and chat is wrong
+by as much. But it is wrong by a different amount every few seconds. So:
+
+- Chat is believed where it gives the same start, to half a second, for five minutes.
+- Elsewhere, the last such stretch before counts. If there is none, the start that YouTube gives does.
+- What was lost does not come back. So if chat gives an earlier start later on, by 5 s or more, the stream
+  was only late before that, and that stretch does not count.
+- To find out, the loader also asks for the messages 5 to 10 minutes away on either side.
+- Where messages contradict the start that is used, the panel says that the sync may be off.
+
+I measured this on a CohhCarnage stream whose connection failed after 43 minutes, and again in the video
+that followed. Seconds off, going by the sound, at seven places of the Twitch VOD:
+
+|                               | 0:20 | 0:45 | 0:53  | 1:04  | 1:12  | 1:21  | 3:10  |
+|-------------------------------|------|------|-------|-------|-------|-------|-------|
+| Following every page of chat  | +0.4 | +0.4 | -18.9 | -19.0 | -15.0 | +14.8 | +14.8 |
+| The same, but opened at 1:04  |      |      |       | -65.0 | -61.0 | -31.2 | -31.1 |
+| As described above            | +0.4 | +0.4 | +0.7  | +0.6  | +4.6  | +0.5  | +0.5  |
+
+The 4.6 s are a piece that had just been lost. Where in the trouble that happens, chat cannot show.
+
+Chat's start also drifts, by 0.6 s over 6.4 h. Once that makes half a second, it counts as a new start.
 
 **One stream, several VODs.** Stream restarts split a VOD. On 31 December one ThePrimeagen VOD
 on YouTube covered five on Twitch. So the model is not "a pair with an offset" but a set of VODs
@@ -129,6 +160,8 @@ Header `Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko` (the Twitch website's own pub
   `hasNextPage: false` for some 6 seconds, and no error. Otherwise even the last page of a VOD has messages
   in it; only a VOD in which nobody ever wrote looks the same. So ask again a few times before believing it.
 - Muted parts come in 180 s blocks, sometimes back to back. Merge neighbours.
+- In a highlight, `recordedAt` and the times of all messages are from when the highlight was made. Only the
+  positions of its messages are of use.
 
 ### YouTube: `POST https://www.youtube.com/youtubei/v1/<endpoint>?prettyPrint=false`
 
@@ -166,9 +199,12 @@ Pasting a VOD link by hand always overrides this.
 
 ## 5. Core types
 
-A `Broadcast` holds every `Vod` of one stream on both platforms, each with the clock time of its
-position 0. `clock(vod, position)` and `locate(platform, clock)` convert between the two, and
-`locate` returns nothing where a platform has no video. See `crates/core/src/model.rs`.
+A `Broadcast` holds every `Vod` of one stream on both platforms. `clock(vod, position)` and
+`locate(platform, clock)` convert between places and clock times, and `locate` returns nothing where a
+platform has no video. See `crates/core/src/model.rs`.
+
+Each `Vod` has a `Timeline`, which knows the clock time of every place in it, and learns from chat as
+described in section 2. See `crates/core/src/timeline.rs`.
 
 There are three kinds of time: `Clock` is a moment of the stream, `Pos` a place in one video, and `Now`
 the present. Each has its own type, so the compiler refuses to compare or subtract two different ones.
@@ -212,6 +248,7 @@ Time until the other video is playing:
 |------|-----------|
 | YouTube VOD shorter than the stream (a 12 h 23 m stream kept only its first 11 h 55 m) | Sync stays right. Disable the YouTube switch past the end. |
 | YouTube VOD trimmed by the streamer | YouTube removes the chat replay, and the start is unknown. Detect it when `end - start` differs from the length by over 60 s, then ask for a nudge or use the audio match. |
+| The streamer's connection failed during the stream | See section 2. Around that time, the sync can be off by what the video has lost. The panel says so. |
 | Members-only or subscriber-only VOD | Show the chat that is available and disable the switch. |
 | Twitch VOD expired (usually 7-60 days, but one channel still had VODs from 7 months ago) | Its chat is gone too. YouTube still works alone. |
 | Twitch content warning ("Start Watching") | Seen once while logged out. The embed may need one click before it plays. |

@@ -1,4 +1,7 @@
-use crate::time::{Clock, Pos};
+use crate::{
+    time::{Clock, Pos},
+    timeline::Timeline,
+};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -24,42 +27,36 @@ impl Platform {
     }
 }
 
-/// Where a VOD's start time came from. Later variants are more trustworthy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum StartSource {
-    /// From the video's metadata; good to a second or two if the video was not edited.
-    Metadata,
-    /// From chat timestamps.
-    Chat,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vod {
     pub platform: Platform,
     pub id: String,
     pub title: String,
-    /// When its position 0 was broadcast.
-    pub start: Clock,
-    pub len: i64,
+    /// Which moment is where in it.
+    pub time: Timeline,
     /// What Twitch has silenced; sorted, neighbours merged.
     pub muted: Vec<Range<Pos>>,
-    pub source: StartSource,
+    /// Its chat has shown messages.
+    pub has_chat: bool,
 }
 
 impl Vod {
+    pub fn start(&self) -> Clock {
+        self.clock(Pos(0))
+    }
     pub fn end(&self) -> Clock {
-        self.start + self.len
+        self.clock(Pos(self.time.len))
     }
     /// When this place in the video was broadcast.
     pub fn clock(&self, pos: Pos) -> Clock {
-        self.start + pos.0
+        self.time.clock(pos)
     }
     /// Where in the video this moment is. Check with `contains` whether there is a video of it.
     pub fn pos(&self, clock: Clock) -> Pos {
-        Pos(clock - self.start)
+        self.time.pos(clock)
     }
     pub fn contains(&self, pos: Pos) -> bool {
-        (0..self.len).contains(&pos.0)
+        (0..self.time.len).contains(&pos.0)
     }
     /// Link to the normal page at a position.
     pub fn url(&self, pos: Pos) -> String {
@@ -142,7 +139,10 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatMsg {
+    /// When it was written.
     pub clock: Clock,
+    /// Where it sits in its video.
+    pub at: Pos,
     pub platform: Platform,
     pub id: String,
     pub author: String,
@@ -159,8 +159,6 @@ pub struct Page {
     pub lo: Pos,
     pub hi: Pos,
     pub more: bool,
-    /// Start of the VOD as implied by this page's timestamps.
-    pub start: Option<Clock>,
 }
 
 #[cfg(test)]
@@ -169,10 +167,9 @@ pub(crate) fn vod(platform: Platform, id: &str, start_s: i64, len_s: i64) -> Vod
         platform,
         id: id.into(),
         title: String::new(),
-        start: Clock(start_s * 1000),
-        len: len_s * 1000,
+        time: Timeline::new(Clock(start_s * 1000), len_s * 1000, (platform == Platform::YouTube).then_some(0)),
         muted: vec![],
-        source: StartSource::Chat,
+        has_chat: false,
     }
 }
 

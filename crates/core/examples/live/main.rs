@@ -30,7 +30,7 @@ fn main() -> Result<(), String> {
     let mut b = Broadcast { vods: vec![page.vod().clone()], nudge: 0 };
     b.vods.extend(found.vods.into_iter().filter(|v| v.id != id));
     for v in &b.vods {
-        println!("{} {}: {}", v.platform.name(), time::hms(v.len), v.url(Pos(0)));
+        println!("{} {}: {}", v.platform.name(), time::hms(v.time.len), v.url(Pos(0)));
     }
     let show = |b: &Broadcast, from: &str| {
         let there = b

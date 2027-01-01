@@ -2,6 +2,7 @@
 use crate::{
     model::*,
     time::{Pos, parse_iso},
+    timeline::Timeline,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range};
@@ -9,7 +10,7 @@ use std::{collections::HashMap, ops::Range};
 pub const URL: &str = "https://gql.twitch.tv/gql";
 /// The Twitch website's own public client id.
 pub const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
-/// `recordedAt` is this much before the start that chat timestamps imply.
+/// `recordedAt` is this much before the start that places in chat are counted from.
 const RECORDED_AT_LAG: i64 = 1_700;
 
 const VOD_FIELDS: &str = "id title recordedAt lengthSeconds muteInfo{mutedSegmentConnection{nodes{offset duration}}}";
@@ -55,20 +56,19 @@ fn parse_page(video: &Value) -> Result<Page, String> {
     let c = &video["comments"];
     let edges = c["edges"].as_array().ok_or("Twitch sent no chat for this VOD")?;
     let mut page = Page { more: c["pageInfo"]["hasNextPage"] == true, lo: Pos(i64::MAX), ..Page::default() };
-    let mut starts = vec![];
     for n in edges.iter().map(|e| &e["node"]) {
-        let (Some(id), Some(clock), Some(pos)) =
+        let (Some(id), Some(clock), Some(at)) =
             (n["id"].as_str(), n["createdAt"].as_str().and_then(parse_iso), secs(&n["contentOffsetSeconds"]).map(Pos))
         else {
             continue;
         };
-        page.lo = page.lo.min(pos);
-        page.hi = page.hi.max(pos);
-        starts.push(clock - pos.0);
+        page.lo = page.lo.min(at);
+        page.hi = page.hi.max(at);
         let m = &n["message"];
         let who = &n["commenter"]; // null for deleted accounts
         page.msgs.push(ChatMsg {
             clock,
+            at,
             platform: Platform::Twitch,
             id: id.into(),
             author: who["displayName"].as_str().or(who["login"].as_str()).unwrap_or("(deleted user)").into(),
@@ -89,10 +89,6 @@ fn parse_page(video: &Value) -> Result<Page, String> {
     if page.msgs.is_empty() {
         page.lo = Pos(0);
     }
-    // Positions are whole seconds rounded down, so the smallest difference is the closest. A wide
-    // spread means this is not a plain recording (a highlight, say) and the middle is the best guess.
-    starts.sort_unstable();
-    page.start = starts.first().map(|&min| if starts[starts.len() - 1] - min <= 2_000 { min } else { starts[starts.len() / 2] });
     Ok(page)
 }
 
@@ -162,8 +158,8 @@ fn parse_vod(v: &Value) -> Option<Vod> {
         platform: Platform::Twitch,
         id: v["id"].as_str()?.into(),
         title: v["title"].as_str().unwrap_or_default().into(),
-        start: parse_iso(v["recordedAt"].as_str()?)? + RECORDED_AT_LAG,
-        len: secs(&v["lengthSeconds"])?,
+        // Its chat is placed by these same times, so it cannot tell any more.
+        time: Timeline::new(parse_iso(v["recordedAt"].as_str()?)? + RECORDED_AT_LAG, secs(&v["lengthSeconds"])?, None),
         muted: merge_ranges(
             muted
                 .into_iter()
@@ -174,7 +170,7 @@ fn parse_vod(v: &Value) -> Option<Vod> {
                 })
                 .collect(),
         ),
-        source: StartSource::Metadata,
+        has_chat: false,
     })
 }
 
@@ -232,7 +228,7 @@ mod tests {
             node("a","2026-12-31T15:51:40.864Z",579), node("b","2026-12-31T15:52:02.100Z",600), anon]}}}});
         let p = &parse_chat(&j, 1).unwrap()[0];
         assert_eq!((p.lo, p.hi, p.more, p.msgs.len()), (Pos(579_000), Pos(608_000), true, 3));
-        assert_eq!(p.start, parse_iso("2026-12-31T15:42:01.864Z"));
+        assert_eq!((p.msgs[0].at, Some(p.msgs[0].clock)), (Pos(579_000), parse_iso("2026-12-31T15:51:40.864Z")));
         assert_eq!(p.msgs[0].badges, [Badge::Twitch { set: "vip".into(), version: "1".into() }]);
         assert!(matches!(&p.msgs[0].body[1], Span::Image { name, url } if name == "Kappa" && url.contains("/v2/25/")));
         assert_eq!((p.msgs[2].author.as_str(), &p.msgs[2].color), ("(deleted user)", &None));
@@ -253,6 +249,7 @@ mod tests {
         let v = parse_video(&j).unwrap();
         assert_eq!(v.vod.muted, [Pos(27_180_000)..Pos(27_360_000), Pos(27_720_000)..Pos(28_080_000)]);
         assert_eq!(v.youtube_links, ["https://www.youtube.com/ann"]);
+        assert_eq!((Some(v.vod.start()), v.vod.time.len), (parse_iso("2026-12-31T19:15:55.700Z"), 36_022_000));
     }
 
     #[test]
@@ -277,19 +274,5 @@ mod tests {
         for (color, ok) in [("#00ff7F", true), ("#00ff7", false), ("000ff7F", false), ("#00ff7G", false), ("#00ff7F0", false)] {
             assert_eq!(is_hex_color(color), ok, "{color}");
         }
-    }
-
-    #[test]
-    fn start_is_the_closest_message() {
-        let start = |clocks: &[i64]| {
-            let at = |s: i64| format!("2026-12-31T00:00:{s:02}Z");
-            let edges: Vec<_> = clocks.iter().map(|c| node("m", &at(*c), 10)).collect();
-            let j = json!({"data":{"p0":{"comments":{"edges":edges}}}});
-            let day = parse_iso("2026-12-31T00:00:00Z").unwrap();
-            parse_chat(&j, 1).unwrap()[0].start.map(|s| (s - day) / 1000 + 10)
-        };
-        assert_eq!(start(&[22, 21, 20, 21]), Some(20), "positions are rounded down, so the smallest is the closest");
-        assert_eq!(start(&[20, 30, 31, 32, 50]), Some(31), "not a plain recording");
-        assert_eq!(start(&[]), None);
     }
 }
