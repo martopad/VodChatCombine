@@ -122,6 +122,9 @@ Header `Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko` (the Twitch website's own pub
 - A page holds up to 59 messages. Ten requests can go in one POST (354 messages in 0.5 s).
 - If a page does not get past the requested second, move on one second. I estimate this only
   happens above about 35 messages per second; the busiest chat I sampled had 6.
+- Positions are whole seconds, so a page that begins in the same second as the last one ended may still
+  miss messages in between. Only treat pages as joined if they overlap.
+- Asking for a position past the end makes Twitch answer the whole request with `service error`.
 - Muted parts come in 180 s blocks, sometimes back to back. Merge neighbours.
 
 ### YouTube: `POST https://www.youtube.com/youtubei/v1/<endpoint>?prettyPrint=false`
