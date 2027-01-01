@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Combined chat</title>
+<link rel="stylesheet" href="panel.css">
+<script type="module" src="boot.js"></script>
+</head>
+<body>
+<header>
+  <div id="sites" role="group" aria-label="Video from">
+    <button id="to-twitch" type="button">Twitch</button>
+    <button id="to-youtube" type="button">YouTube</button>
+  </div>
+  <p id="status" role="status">Loading…</p>
+  <button id="gear" type="button" aria-expanded="false" aria-controls="settings">Settings</button>
+</header>
+<section id="settings" hidden>
+  <label>Show chat from
+    <select id="filter"><option value="both">Both sites</option><option value="twitch">Twitch only</option><option value="youtube">YouTube only</option></select>
+  </label>
+  <label>When Twitch is muted
+    <select id="auto"><option value="auto">Switch to YouTube</option><option value="ask">Ask me</option><option value="off">Do nothing</option></select>
+  </label>
+  <div class="row"><span>Fine-tune sync<small>Press + if switching to YouTube repeats a moment, − if it skips one.</small></span>
+    <span class="nowrap"><button id="less" type="button" aria-label="Half a second less">−</button> <output id="nudge">+0.0 s</output> <button id="more" type="button" aria-label="Half a second more">+</button></span></div>
+  <label><span>Show times</span><input id="times" type="checkbox"></label>
+  <label><span>7TV, BetterTTV and FFZ emotes<small>Asks those services for this channel's emotes.</small></span><input id="emotes" type="checkbox"></label>
+  <form id="pair"><label for="link" id="link-label">Link to the matching VOD</label>
+    <div class="row"><input id="link" type="text" placeholder="Paste a link" autocomplete="off"><button>Use it</button></div></form>
+  <button id="hide" type="button">Show the site's own chat</button>
+</section>
+<div id="banner" role="alert" hidden><span id="banner-text"></span><button id="banner-go" type="button"></button><button id="banner-close" type="button" aria-label="Dismiss">×</button></div>
+<div id="log" tabindex="0" aria-label="Chat"></div>
+<button id="bottom" type="button" hidden>Jump to latest</button>
+</body>
+</html>
