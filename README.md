@@ -75,4 +75,5 @@ hand. It is there so that installed copies can update themselves if releases are
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). The extension also contains libraries by other people. Their licences are in its `NOTICES.txt`,
+which the build puts together.
