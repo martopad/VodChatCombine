@@ -1,6 +1,6 @@
 //! Everything VodChatCombine decides, with no browser code in it.
 //!
-//! All times are milliseconds. "Clock" is real (Unix) time; "position" is time into one VOD.
+//! All times are milliseconds. See [`time`] for the three kinds there are.
 
 pub mod api;
 pub mod emotes;
@@ -14,3 +14,4 @@ pub mod twitch;
 pub mod youtube;
 
 pub use model::*;
+pub use time::{Clock, Now, Pos};

@@ -3,6 +3,7 @@ use crate::{
     api::{self, Net},
     link::{plausible, same_stream, twitch_guesses},
     model::*,
+    time::Now,
     twitch, youtube,
 };
 
@@ -53,7 +54,7 @@ pub async fn find(
     page: &Watching,
     chosen: Option<String>,
     known: Option<String>,
-    now: i64,
+    now: Now,
 ) -> Result<Option<Found>, String> {
     match page {
         Watching::Twitch(t) => on_youtube(net, t, chosen, known, now).await,
@@ -66,7 +67,7 @@ async fn on_youtube(
     page: &twitch::VideoInfo,
     chosen: Option<String>,
     known: Option<String>,
-    now: i64,
+    now: Now,
 ) -> Result<Option<Found>, String> {
     let videos = match chosen {
         Some(id) => vec![api::youtube_video(net, &id).await.map_err(|e| format!("The linked video cannot be used: {e}."))?],
@@ -84,7 +85,7 @@ async fn on_youtube(
 }
 
 /// Tries the channel found before, then links on the Twitch profile, then the same name on YouTube.
-async fn search_youtube(net: &impl Net, page: &twitch::VideoInfo, known: Option<String>, now: i64) -> Vec<youtube::VideoInfo> {
+async fn search_youtube(net: &impl Net, page: &twitch::VideoInfo, known: Option<String>, now: Now) -> Vec<youtube::VideoInfo> {
     let links = page.youtube_links.iter().cloned().chain([format!("https://www.youtube.com/@{}", page.owner)]);
     let mut tried = vec![];
     for source in known.map(Ok).into_iter().chain(links.map(Err)) {
@@ -103,7 +104,7 @@ async fn search_youtube(net: &impl Net, page: &twitch::VideoInfo, known: Option<
 }
 
 /// A channel's YouTube VODs recorded at the same time as `vod`.
-async fn matching_youtube(net: &impl Net, channel: &str, vod: &Vod, now: i64) -> Vec<youtube::VideoInfo> {
+async fn matching_youtube(net: &impl Net, channel: &str, vod: &Vod, now: Now) -> Vec<youtube::VideoInfo> {
     const DAY: i64 = 86_400_000;
     let mut token = None;
     // Most Twitch VODs vanish within 60 days, but some channels keep theirs for much longer.
@@ -118,7 +119,7 @@ async fn matching_youtube(net: &impl Net, channel: &str, vod: &Vod, now: i64) ->
             }
         }
         // Everything further down is older still.
-        let past = list.last().is_some_and(|l| l.age.is_some_and(|(young, _)| now - young < vod.start - DAY));
+        let past = list.last().is_some_and(|l| l.age.is_some_and(|(young, _)| now.ago(young) < vod.start - DAY));
         if past || next.is_none() {
             break;
         }

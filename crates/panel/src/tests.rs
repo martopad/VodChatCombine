@@ -53,7 +53,7 @@ async fn start(site: Platform, net: Sites, saved: Value) -> Rc<Sites> {
     });
     let background = include_str!("../../../extension/background.js");
     let name = serde_json::to_value(site).unwrap();
-    open(name.as_str().unwrap(), &net.id(site), T, &saved.to_string(), net.now as f64, background, &answer);
+    open(name.as_str().unwrap(), &net.id(site), T, &saved.to_string(), net.now.0 as f64, background, &answer);
     answer.forget();
     spawn_local(run());
     net
@@ -313,7 +313,7 @@ async fn only_so_many_messages_are_kept() {
     start(Platform::Twitch, Sites::load(1), json!({})).await;
     in_sync().await;
     let msg = |i: i64| ChatMsg {
-        clock: i,
+        clock: Clock(i),
         platform: Platform::Twitch,
         id: i.to_string(),
         author: "a".into(),
@@ -322,7 +322,7 @@ async fn only_so_many_messages_are_kept() {
         body: vec![Span::Text(i.to_string())],
         kind: Kind::Normal,
     };
-    let look = view::Look { badges: &Badges::new(), emotes: None, zero: 0 };
+    let look = view::Look { badges: &Badges::new(), emotes: None, zero: Clock(0) };
     let all: Vec<_> = (0..4_000).map(msg).collect();
     view::append(all.iter(), &look, true);
     assert_eq!(count("#log div"), 250);

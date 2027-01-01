@@ -1,7 +1,10 @@
 //! The few browser features the panel uses.
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use vcc_core::api::{Ask, Net};
+use vcc_core::{
+    Now,
+    api::{Ask, Net},
+};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Document, Headers, HtmlElement, RequestCredentials, RequestInit, Response, Window};
@@ -36,8 +39,8 @@ pub fn show_crash(what: &str) {
         s.set_text_content(Some("The combined chat stopped working. Reload the page to start it again."));
     }
 }
-pub fn now() -> i64 {
-    js_sys::Date::now() as i64
+pub fn now() -> Now {
+    Now(js_sys::Date::now() as i64)
 }
 
 pub async fn sleep(ms: i32) {

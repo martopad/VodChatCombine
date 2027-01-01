@@ -5,36 +5,36 @@ use proptest::prelude::*;
 /// A pretend site that pages its chat the way the real ones do (as seen in January 2027).
 struct Site {
     b: Broadcast,
-    /// When each message of each VOD was sent, as positions in it, oldest first.
-    chat: BTreeMap<String, Vec<i64>>,
+    /// Where in each VOD its messages are, oldest first.
+    chat: BTreeMap<String, Vec<Pos>>,
     requests: usize,
 }
 
 impl Site {
     /// One message every `gap` ms in every VOD.
     fn steady(vods: Vec<Vod>, gap: i64) -> Self {
-        let chat = vods.iter().map(|v| (v.id.clone(), (0..v.len / gap).map(|i| i * gap).collect())).collect();
+        let chat = vods.iter().map(|v| (v.id.clone(), (0..v.len / gap).map(|i| Pos(i * gap)).collect())).collect();
         Self { b: Broadcast { vods, nudge: 0 }, chat, requests: 0 }
     }
-    fn page(&self, vod: &Vod, pos: i64) -> Page {
+    fn page(&self, vod: &Vod, pos: Pos) -> Page {
         let chat = &self.chat[&vod.id];
         // Twitch knows whole seconds only; both begin a little before the asked position.
         let (unit, before, size) = if vod.platform == Twitch { (1_000, 14, 59) } else { (1, 49, 99) };
-        let first = chat.partition_point(|p| p / unit < pos / unit).saturating_sub(before);
+        let first = chat.partition_point(|p| p.0 / unit < pos.0 / unit).saturating_sub(before);
         let some = &chat[first..chat.len().min(first + size)];
-        let seen = |p: Option<&i64>| p.map_or(0, |p| p / unit * unit);
+        let seen = |p: Option<&Pos>| Pos(p.map_or(0, |p| p.0 / unit * unit));
         Page {
             lo: seen(some.first()),
             hi: seen(some.last()),
             more: vod.platform == YouTube || first + size < chat.len(),
             start: some.first().map(|_| vod.start),
-            msgs: some.iter().map(|p| msg(vod.platform, vod.start + p)).collect(),
+            msgs: some.iter().map(|p| msg(vod.platform, vod.clock(*p))).collect(),
         }
     }
     /// Lets the feed load all it wants for this moment.
-    fn fill(&mut self, f: &mut Feed, s: &mut Store, clock: i64) {
+    fn fill(&mut self, f: &mut Feed, s: &mut Store, clock: Clock) {
         for _ in 0..200 {
-            let Some(r) = f.plan(&self.b, s, clock, 0, &[]) else { return };
+            let Some(r) = f.plan(&self.b, s, clock, Now(0), &[]) else { return };
             let v = self.b.get(r.platform, &r.vod).unwrap().clone();
             let pages = r.positions.iter().map(|p| self.page(&v, *p)).collect();
             f.apply(&r, pages, &mut self.b, s);
@@ -44,21 +44,21 @@ impl Site {
     }
     /// The stretch the feed calls loaded must hold every message there is.
     fn complete(&self, f: &Feed, s: &Store) -> Result<(), String> {
-        let got: Vec<i64> = s.between(f.from - 1, f.to).filter(|m| m.platform == f.platform).map(|m| m.clock).collect();
+        let got: Vec<Clock> = s.between(f.from - 1, f.to).filter(|m| m.platform == f.platform).map(|m| m.clock).collect();
         let vods = self.b.vods.iter().filter(|v| v.platform == f.platform);
-        let all = vods.flat_map(|v| self.chat[&v.id].iter().map(|p| v.start + p));
+        let all = vods.flat_map(|v| self.chat[&v.id].iter().map(|p| v.clock(*p)));
         match all.filter(|c| (f.from..=f.to).contains(c)).find(|c| got.binary_search(c).is_err()) {
-            Some(c) => Err(format!("the message at {c} is missing: {f:?}")),
+            Some(c) => Err(format!("the message at {c:?} is missing: {f:?}")),
             None => Ok(()),
         }
     }
 }
 
-fn msg(platform: Platform, clock: i64) -> ChatMsg {
+fn msg(platform: Platform, clock: Clock) -> ChatMsg {
     ChatMsg {
         clock,
         platform,
-        id: clock.to_string(),
+        id: clock.0.to_string(),
         author: String::new(),
         color: None,
         badges: vec![],
@@ -67,8 +67,9 @@ fn msg(platform: Platform, clock: i64) -> ChatMsg {
     }
 }
 
+/// Plain numbers are easier to read and compare here.
 fn clocks(s: &Store, after: i64, until: i64) -> Vec<i64> {
-    s.between(after, until).map(|m| m.clock).collect()
+    s.between(Clock(after), Clock(until)).map(|m| m.clock.0).collect()
 }
 
 #[test]
@@ -76,9 +77,9 @@ fn no_holes_at_any_steady_speed() {
     for (platform, gap) in [(Twitch, 90_000), (Twitch, 2_000), (Twitch, 170), (Twitch, 40), (YouTube, 20_000), (YouTube, 300)] {
         let mut site = Site::steady(vec![vod(platform, "1", 0, 7200)], gap);
         let (mut f, mut s) = (Feed::new(platform), Store::default());
-        for clock in [600_000, 640_000] {
+        for clock in [Clock(600_000), Clock(640_000)] {
             site.fill(&mut f, &mut s, clock);
-            assert!(f.from <= 570_000 && f.to >= clock + 60_000, "{f:?}");
+            assert!(f.from <= Clock(570_000) && f.to >= clock + 60_000, "{f:?}");
             assert_eq!(site.complete(&f, &s), Ok(()), "{platform:?}, one every {gap} ms");
         }
         assert!(site.requests <= 30, "{platform:?}, one every {gap} ms: {} requests", site.requests);
@@ -89,8 +90,8 @@ fn no_holes_at_any_steady_speed() {
 fn too_fast_chat_still_moves_forward() {
     let mut site = Site::steady(vec![vod(Twitch, "1", 0, 7200)], 10);
     let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-    site.fill(&mut f, &mut s, 600_000);
-    assert!(f.to >= 660_000);
+    site.fill(&mut f, &mut s, Clock(600_000));
+    assert!(f.to >= Clock(660_000));
     // Twitch never sends more than some of each second.
     for second in 570..660 {
         assert!(clocks(&s, second * 1_000 - 1, second * 1_000 + 999).len() >= 45, "{second}");
@@ -102,11 +103,11 @@ fn quiet_chat_needs_few_requests() {
     for platform in [Twitch, YouTube] {
         let mut site = Site::steady(vec![vod(platform, "1", 0, 7200)], 1_000_000);
         let (mut f, mut s) = (Feed::new(platform), Store::default());
-        site.fill(&mut f, &mut s, 600_000);
+        site.fill(&mut f, &mut s, Clock(600_000));
         assert!(site.requests <= 12, "{platform:?}: {} requests", site.requests);
         // After the last message, too.
         site.requests = 0;
-        site.fill(&mut f, &mut s, 7_100_000);
+        site.fill(&mut f, &mut s, Clock(7_100_000));
         assert!(site.requests <= 12, "{platform:?}: {} requests", site.requests);
     }
 }
@@ -115,7 +116,7 @@ fn quiet_chat_needs_few_requests() {
 fn crosses_from_one_part_to_the_next() {
     let mut site = Site::steady(vec![vod(Twitch, "2", 620, 600), vod(Twitch, "1", 0, 600)], 1_000);
     let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-    site.fill(&mut f, &mut s, 590_000);
+    site.fill(&mut f, &mut s, Clock(590_000));
     assert_eq!(clocks(&s, 597_000, 622_000), [598_000, 599_000, 620_000, 621_000, 622_000]);
     assert_eq!(site.complete(&f, &s), Ok(()));
 }
@@ -124,42 +125,42 @@ fn crosses_from_one_part_to_the_next() {
 fn skips_videos_without_chat() {
     let b = Broadcast { vods: vec![vod(YouTube, "a", 0, 600), vod(YouTube, "b", 600, 600)], nudge: 0 };
     let (mut f, mut s) = (Feed::new(YouTube), Store::default());
-    let r = f.plan(&b, &mut s, 590_000, 0, &["a".into()]).unwrap();
-    assert_eq!((r.vod.as_str(), &r.positions[..]), ("b", &[0][..]));
+    let r = f.plan(&b, &mut s, Clock(590_000), Now(0), &["a".into()]).unwrap();
+    assert_eq!((r.vod.as_str(), &r.positions[..]), ("b", &[Pos(0)][..]));
     let mut f = Feed::new(YouTube);
-    assert_eq!(f.plan(&b, &mut s, 590_000, 0, &["a".into(), "b".into()]), None);
-    assert_eq!(f.to, 650_000, "nothing to wait for");
+    assert_eq!(f.plan(&b, &mut s, Clock(590_000), Now(0), &["a".into(), "b".into()]), None);
+    assert_eq!(f.to, Clock(650_000), "nothing to wait for");
 }
 
 #[test]
 fn asks_for_several_positions_only_where_allowed() {
     for (platform, count) in [(Twitch, 8), (YouTube, 1)] {
         let b = Broadcast { vods: vec![vod(platform, "1", 0, 7200)], nudge: 0 };
-        let r = Feed::new(platform).plan(&b, &mut Store::default(), 600_000, 0, &[]).unwrap();
-        assert_eq!((r.positions[0], r.positions.len()), (570_000, count));
+        let r = Feed::new(platform).plan(&b, &mut Store::default(), Clock(600_000), Now(0), &[]).unwrap();
+        assert_eq!((r.positions[0], r.positions.len()), (Pos(570_000), count));
     }
     // Just enough to reach a minute ahead, going by how much fitted into one page before.
     let b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7200)], nudge: 0 };
     let mut f = Feed { span: 40_000, ..Feed::new(Twitch) };
-    let r = f.plan(&b, &mut Store::default(), 600_000, 0, &[]).unwrap();
-    assert_eq!(r.positions, [570_000, 598_000, 626_000, 654_000]);
+    let r = f.plan(&b, &mut Store::default(), Clock(600_000), Now(0), &[]).unwrap();
+    assert_eq!(r.positions, [570_000, 598_000, 626_000, 654_000].map(Pos));
     // Never past the end of the video: Twitch answers the whole request with an error.
     let b = Broadcast { vods: vec![vod(Twitch, "1", 0, 600)], nudge: 0 };
-    let r = Feed::new(Twitch).plan(&b, &mut Store::default(), 620_000, 0, &[]).unwrap();
-    assert_eq!(r.positions, [590_000, 597_000]);
+    let r = Feed::new(Twitch).plan(&b, &mut Store::default(), Clock(620_000), Now(0), &[]).unwrap();
+    assert_eq!(r.positions, [590_000, 597_000].map(Pos));
 }
 
 #[test]
 fn jumping_discards_late_answers() {
     let mut site = Site::steady(vec![vod(YouTube, "y", 0, 9000)], 1_000);
     let (mut f, mut s) = (Feed::new(YouTube), Store::default());
-    let old = f.plan(&site.b, &mut s, 100_000, 0, &[]).unwrap();
-    assert_eq!(f.plan(&site.b, &mut s, 100_000, 0, &[]), None, "one at a time");
-    let new = f.plan(&site.b, &mut s, 5_000_000, 0, &[]).unwrap();
+    let old = f.plan(&site.b, &mut s, Clock(100_000), Now(0), &[]).unwrap();
+    assert_eq!(f.plan(&site.b, &mut s, Clock(100_000), Now(0), &[]), None, "one at a time");
+    let new = f.plan(&site.b, &mut s, Clock(5_000_000), Now(0), &[]).unwrap();
     let v = site.b.vods[0].clone();
-    f.apply(&old, vec![site.page(&v, 70_000)], &mut site.b, &mut s);
-    f.fail(&old, "x".into(), 0);
-    f.fail(&old, "x".into(), 0);
+    f.apply(&old, vec![site.page(&v, Pos(70_000))], &mut site.b, &mut s);
+    f.fail(&old, "x".into(), Now(0));
+    f.fail(&old, "x".into(), Now(0));
     assert!(clocks(&s, 0, 9_000_000).is_empty() && f.error.is_none());
     f.apply(&new, vec![site.page(&v, new.positions[0])], &mut site.b, &mut s);
     assert!(!clocks(&s, 0, 9_000_000).is_empty());
@@ -169,21 +170,21 @@ fn jumping_discards_late_answers() {
 fn starts_over_when_told_to_or_when_far_away() {
     let mut site = Site::steady(vec![vod(Twitch, "1", 0, 7200)], 1_000);
     let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-    s.add(vec![msg(YouTube, 1)]);
-    site.fill(&mut f, &mut s, 600_000);
+    s.add(vec![msg(YouTube, Clock(1))]);
+    site.fill(&mut f, &mut s, Clock(600_000));
     let loaded = (f.from, f.to);
     // A little way ahead or back: carry on from what there is.
     site.fill(&mut f, &mut s, loaded.1 + 40_000);
     assert_eq!(f.from, loaded.0);
     site.fill(&mut f, &mut s, loaded.0);
     assert_eq!(f.from, loaded.0);
-    for clock in [f.from - 1, 3_000_000] {
+    for clock in [f.from - 1, Clock(3_000_000)] {
         site.fill(&mut f, &mut s, clock);
         assert_eq!(f.from, clock - 30_000);
-        assert_eq!(clocks(&s, 1, 9_000_000)[0], (f.from - 14_000).div_euclid(1_000) * 1_000, "the old messages are gone");
+        assert_eq!(clocks(&s, 1, 9_000_000)[0], (f.from.0 - 14_000).div_euclid(1_000) * 1_000, "the old messages are gone");
     }
     f.restart();
-    assert!(drawable(&[f], 3_000_000) == (3_000_000, 3_000_000));
+    assert!(drawable(&[f], Clock(3_000_000)) == (Clock(3_000_000), Clock(3_000_000)));
     assert_eq!(clocks(&s, 0, 1), [1], "the other chat is left alone");
 }
 
@@ -191,27 +192,27 @@ fn starts_over_when_told_to_or_when_far_away() {
 fn forgets_chat_from_long_ago() {
     let mut site = Site::steady(vec![vod(Twitch, "1", 0, 7200)], 1_000);
     let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-    s.add(vec![msg(YouTube, 1)]);
-    for clock in (600..=1_770).map(|t| t * 1_000) {
+    s.add(vec![msg(YouTube, Clock(1))]);
+    for clock in (600..=1_770).map(|t| Clock(t * 1_000)) {
         site.fill(&mut f, &mut s, clock);
     }
-    assert_eq!(f.from, 570_000, "twenty minutes are kept");
-    for clock in (1_771..1_850).map(|t| t * 1_000) {
+    assert_eq!(f.from, Clock(570_000), "twenty minutes are kept");
+    for clock in (1_771..1_850).map(|t| Clock(t * 1_000)) {
         site.fill(&mut f, &mut s, clock);
     }
-    assert!((1_171_000..1_250_000).contains(&f.from), "then only the last ten, not from {}", f.from);
-    assert_eq!(clocks(&s, 0, f.from), [1, f.from]);
+    assert!((1_171_000..1_250_000).contains(&f.from.0), "then only the last ten, not from {:?}", f.from);
+    assert_eq!(clocks(&s, 0, f.from.0), [1, f.from.0]);
 }
 
 /// The heart of the sync: where a video starts is read off its chat.
 #[test]
 fn chat_corrects_the_start_of_the_video() {
     let answer = |source, known, seen: Option<i64>| {
-        let mut b = Broadcast { vods: vec![Vod { start: known, source, ..vod(YouTube, "y", 0, 9_000) }], nudge: 0 };
+        let mut b = Broadcast { vods: vec![Vod { start: Clock(known), source, ..vod(YouTube, "y", 0, 9_000) }], nudge: 0 };
         let (mut f, mut s) = (Feed::new(YouTube), Store::default());
-        let r = f.plan(&b, &mut s, 1_000_000, 0, &[]).unwrap();
-        f.apply(&r, vec![Page { start: seen, ..Page::default() }], &mut b, &mut s);
-        (b.vods[0].start, b.vods[0].source)
+        let r = f.plan(&b, &mut s, Clock(1_000_000), Now(0), &[]).unwrap();
+        f.apply(&r, vec![Page { start: seen.map(Clock), ..Page::default() }], &mut b, &mut s);
+        (b.vods[0].start.0, b.vods[0].source)
     };
     use StartSource::*;
     assert_eq!(answer(Metadata, 0, Some(30_000)), (30_000, Chat), "better than the first guess, however far off");
@@ -226,34 +227,37 @@ fn chat_corrects_the_start_of_the_video() {
 fn failures_back_off_and_do_not_block_the_other_chat() {
     let b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7200)], nudge: 0 };
     let (mut f, mut s) = (Feed::new(Twitch), Store::default());
-    let mut now = 0;
+    let mut now = Now(0);
     for wait in [2_000, 4_000, 8_000, 16_000, 32_000, 32_000] {
-        let r = f.plan(&b, &mut s, 600_000, now, &[]).unwrap();
+        let r = f.plan(&b, &mut s, Clock(600_000), now, &[]).unwrap();
         f.fail(&r, "x".into(), now);
         assert_eq!(f.error.is_some(), wait > 2_000, "one hiccup is not worth reporting");
-        assert_eq!(f.plan(&b, &mut s, 600_000, now + wait - 1, &[]), None);
-        now += wait;
+        assert_eq!(f.plan(&b, &mut s, Clock(600_000), now + wait - 1, &[]), None);
+        now = now + wait;
     }
     let mut y = Feed::new(YouTube);
-    y.plan(&b, &mut s, 600_000, 0, &[]);
+    y.plan(&b, &mut s, Clock(600_000), Now(0), &[]);
     let mut feeds = [f, y];
-    assert_eq!(drawable(&feeds, 600_000), (570_000, 600_000));
+    let drawn = |feeds: &[Feed]| drawable(feeds, Clock(600_000));
+    assert_eq!(drawn(&feeds), (Clock(570_000), Clock(600_000)));
     // Once it works again, it counts again.
-    let r = feeds[0].plan(&b, &mut s, 600_000, now, &[]).unwrap();
-    feeds[0].apply(&r, vec![Page { lo: 560_000, hi: 580_000, more: true, ..Page::default() }], &mut b.clone(), &mut s);
+    let r = feeds[0].plan(&b, &mut s, Clock(600_000), now, &[]).unwrap();
+    let page = Page { lo: Pos(560_000), hi: Pos(580_000), more: true, ..Page::default() };
+    feeds[0].apply(&r, vec![page], &mut b.clone(), &mut s);
     assert!(feeds[0].error.is_none());
-    assert_eq!(drawable(&feeds, 600_000), (570_000, 580_000));
+    assert_eq!(drawn(&feeds), (Clock(570_000), Clock(580_000)));
 }
 
 #[test]
 fn messages_come_out_in_order_and_once() {
     let mut s = Store::default();
-    s.add(vec![msg(YouTube, 5), msg(Twitch, 7), msg(Twitch, 5)]);
-    s.add(vec![msg(Twitch, 5), msg(Twitch, 3), msg(YouTube, 8)]);
-    let all: Vec<_> = s.between(3, 7).map(|m| (m.clock, m.platform)).collect();
+    let msgs = |of: &[(Platform, i64)]| of.iter().map(|(p, c)| msg(*p, Clock(*c))).collect();
+    s.add(msgs(&[(YouTube, 5), (Twitch, 7), (Twitch, 5)]));
+    s.add(msgs(&[(Twitch, 5), (Twitch, 3), (YouTube, 8)]));
+    let all: Vec<_> = s.between(Clock(3), Clock(7)).map(|m| (m.clock.0, m.platform)).collect();
     assert_eq!(all, [(5, Twitch), (5, YouTube), (7, Twitch)]);
-    assert_eq!(s.between(7, 7).count(), 0);
-    assert_eq!(s.between(9, 2).count(), 0);
+    assert!(clocks(&s, 7, 7).is_empty());
+    assert!(clocks(&s, 9, 2).is_empty());
 }
 
 proptest! {
@@ -275,19 +279,19 @@ proptest! {
         let (mut t, mut pace) = (0, pace.into_iter().cycle());
         while t < (split + 1_820) * 1_000 {
             let (long, gap) = pace.next().unwrap();
-            all.extend((0..long / gap).map(|i| t + i * gap));
+            all.extend((0..long / gap).map(|i| Clock(t + i * gap)));
             t += long;
         }
-        let of = |v: &Vod| all.iter().map(|t| t - v.start).filter(|p| (0..v.len).contains(p)).collect();
+        let of = |v: &Vod| all.iter().map(|c| v.pos(*c)).filter(|p| v.contains(*p)).collect();
         let chat = parts.iter().map(|v| (v.id.clone(), of(v))).collect();
         let mut site = Site { b: Broadcast { vods: parts, nudge: 0 }, chat, requests: 0 };
         let (mut f, mut s) = (Feed::new(platform), Store::default());
-        let mut clock = 100_000;
+        let mut clock = Clock(100_000);
         for m in moves {
-            clock = (clock + m).clamp(0, (split + 1_800) * 1_000);
+            clock = (clock + m).clamp(Clock(0), Clock((split + 1_800) * 1_000));
             site.fill(&mut f, &mut s, clock);
             prop_assert!(f.from <= clock && f.to >= clock + AHEAD);
-            prop_assert_eq!(site.complete(&f, &s), Ok(()), "at {}", clock);
+            prop_assert_eq!(site.complete(&f, &s), Ok(()), "at {:?}", clock);
         }
     }
 }

@@ -21,8 +21,8 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: live <link to a VOD> [position in seconds] [file to save the answers in]";
     let (site, id) = args.first().and_then(|a| link::parse_vod_link(a)).ok_or(usage)?;
-    let pos = args.get(1).map_or(Ok(600), |s| s.parse::<i64>()).map_err(|_| usage)? * 1000;
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as i64;
+    let pos = Pos::from_secs(args.get(1).map_or(Ok(600.), |s| s.parse()).map_err(|_| usage)?);
+    let now = Now(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as i64);
     let net = Curl::default();
     let page = now_or_never(Watching::open(&net, site, &id))?;
     let found = now_or_never(find(&net, &page, None, None, now))?.ok_or("found no matching VOD on the other site")?;
@@ -30,21 +30,21 @@ fn main() -> Result<(), String> {
     let mut b = Broadcast { vods: vec![page.vod().clone()], nudge: 0 };
     b.vods.extend(found.vods.into_iter().filter(|v| v.id != id));
     for v in &b.vods {
-        println!("{} {}: {}", v.platform.name(), time::hms(v.len), v.url(0));
+        println!("{} {}: {}", v.platform.name(), time::hms(v.len), v.url(Pos(0)));
     }
     let show = |b: &Broadcast, from: &str| {
         let there = b
             .clock(site, &id, pos)
             .and_then(|c| b.locate(site.other(), c))
             .map(|(v, p)| (v.id.clone(), (p - pos) as f64 / 1000.));
-        println!("{} here is {there:?} seconds further there, going by {from}", time::hms(pos));
+        println!("{} here is {there:?} seconds further there, going by {from}", time::hms(pos.0));
     };
     show(&b, "the times the sites give");
     let mut store = Store::default();
     for p in [Platform::Twitch, Platform::YouTube] {
         let clock = b.clock(site, &id, pos).ok_or(usage)?;
         now_or_never(load_chat(&net, &mut Feed::new(p), &mut b, &mut store, clock))?;
-        let all = store.between(0, now).filter(|m| m.platform == p).count();
+        let all = store.between(Clock(0), now.ago(0)).filter(|m| m.platform == p).count();
         println!("{}: {all} chat messages", p.name());
     }
     show(&b, "chat");

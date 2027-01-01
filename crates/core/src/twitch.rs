@@ -1,5 +1,8 @@
 //! Twitch's website API (GraphQL). Undocumented: keep every assumption about it in this file.
-use crate::{model::*, time::parse_iso};
+use crate::{
+    model::*,
+    time::{Pos, parse_iso},
+};
 use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range};
 
@@ -11,7 +14,7 @@ const RECORDED_AT_LAG: i64 = 1_700;
 
 const VOD_FIELDS: &str = "id title recordedAt lengthSeconds muteInfo{mutedSegmentConnection{nodes{offset duration}}}";
 
-/// Whole seconds as milliseconds. None for anything that cannot be a position in a video.
+/// Whole seconds as milliseconds. None for anything too long for a video.
 fn secs(v: &Value) -> Option<i64> {
     Some(i64::from(i32::try_from(v.as_i64()?).ok()?) * 1000)
 }
@@ -24,7 +27,7 @@ fn is_login(s: &str) -> bool {
 
 /// Several positions of one VOD in a single request. Paging by cursor is blocked by Twitch.
 /// None if the id is not a valid one, as for the other queries.
-pub fn chat_query(vod: &str, positions: &[i64]) -> Option<Value> {
+pub fn chat_query(vod: &str, positions: &[Pos]) -> Option<Value> {
     if !is_id(vod) {
         return None;
     }
@@ -34,7 +37,7 @@ pub fn chat_query(vod: &str, positions: &[i64]) -> Option<Value> {
         .map(|(i, p)| {
             format!(
                 "p{i}:video(id:\"{vod}\"){{comments(contentOffsetSeconds:{}){{pageInfo{{hasNextPage}} edges{{node{{id createdAt contentOffsetSeconds commenter{{login displayName}} message{{userColor userBadges{{setID version}} fragments{{text emote{{emoteID}}}}}}}}}}}}}}",
-                p.max(&0) / 1000
+                p.whole_secs()
             )
         })
         .collect();
@@ -51,17 +54,17 @@ pub fn parse_chat(j: &Value, count: usize) -> Result<Vec<Page>, String> {
 fn parse_page(video: &Value) -> Result<Page, String> {
     let c = &video["comments"];
     let edges = c["edges"].as_array().ok_or("Twitch sent no chat for this VOD")?;
-    let mut page = Page { more: c["pageInfo"]["hasNextPage"] == true, lo: i64::MAX, ..Page::default() };
+    let mut page = Page { more: c["pageInfo"]["hasNextPage"] == true, lo: Pos(i64::MAX), ..Page::default() };
     let mut starts = vec![];
     for n in edges.iter().map(|e| &e["node"]) {
         let (Some(id), Some(clock), Some(pos)) =
-            (n["id"].as_str(), n["createdAt"].as_str().and_then(parse_iso), secs(&n["contentOffsetSeconds"]))
+            (n["id"].as_str(), n["createdAt"].as_str().and_then(parse_iso), secs(&n["contentOffsetSeconds"]).map(Pos))
         else {
             continue;
         };
         page.lo = page.lo.min(pos);
         page.hi = page.hi.max(pos);
-        starts.push(clock - pos);
+        starts.push(clock - pos.0);
         let m = &n["message"];
         let who = &n["commenter"]; // null for deleted accounts
         page.msgs.push(ChatMsg {
@@ -84,7 +87,7 @@ fn parse_page(video: &Value) -> Result<Page, String> {
         });
     }
     if page.msgs.is_empty() {
-        page.lo = 0;
+        page.lo = Pos(0);
     }
     // Positions are whole seconds rounded down, so the smallest difference is the closest. A wide
     // spread means this is not a plain recording (a highlight, say) and the middle is the best guess.
@@ -166,7 +169,7 @@ fn parse_vod(v: &Value) -> Option<Vod> {
                 .into_iter()
                 .flatten()
                 .filter_map(|m| {
-                    let at = secs(&m["offset"])?;
+                    let at = Pos(secs(&m["offset"])?);
                     Some(at..at + secs(&m["duration"])?)
                 })
                 .collect(),
@@ -176,9 +179,9 @@ fn parse_vod(v: &Value) -> Option<Vod> {
 }
 
 /// Twitch lists muted parts in 3 minute blocks, often back to back.
-fn merge_ranges(mut r: Vec<Range<i64>>) -> Vec<Range<i64>> {
+fn merge_ranges(mut r: Vec<Range<Pos>>) -> Vec<Range<Pos>> {
     r.sort_by_key(|x| x.start);
-    let mut out: Vec<Range<i64>> = vec![];
+    let mut out: Vec<Range<Pos>> = vec![];
     for x in r {
         match out.last_mut() {
             Some(l) if x.start <= l.end + 1000 => l.end = l.end.max(x.end),
@@ -228,7 +231,7 @@ mod tests {
         let j = json!({"data":{"p0":{"comments":{"pageInfo":{"hasNextPage":true},"edges":[
             node("a","2026-12-31T15:51:40.864Z",579), node("b","2026-12-31T15:52:02.100Z",600), anon]}}}});
         let p = &parse_chat(&j, 1).unwrap()[0];
-        assert_eq!((p.lo, p.hi, p.more, p.msgs.len()), (579_000, 608_000, true, 3));
+        assert_eq!((p.lo, p.hi, p.more, p.msgs.len()), (Pos(579_000), Pos(608_000), true, 3));
         assert_eq!(p.start, parse_iso("2026-12-31T15:42:01.864Z"));
         assert_eq!(p.msgs[0].badges, [Badge::Twitch { set: "vip".into(), version: "1".into() }]);
         assert!(matches!(&p.msgs[0].body[1], Span::Image { name, url } if name == "Kappa" && url.contains("/v2/25/")));
@@ -248,7 +251,7 @@ mod tests {
             "muteInfo":{"mutedSegmentConnection":{"nodes":[{"offset":27720,"duration":180},{"offset":27180,"duration":180},{"offset":27900,"duration":180}]}},
             "owner":{"id":"9","login":"ann","channel":{"socialMedias":[{"url":"https://x.com/a"},{"url":"https://www.youtube.com/ann"}]}}}}});
         let v = parse_video(&j).unwrap();
-        assert_eq!(v.vod.muted, [27_180_000..27_360_000, 27_720_000..28_080_000]);
+        assert_eq!(v.vod.muted, [Pos(27_180_000)..Pos(27_360_000), Pos(27_720_000)..Pos(28_080_000)]);
         assert_eq!(v.youtube_links, ["https://www.youtube.com/ann"]);
     }
 
@@ -259,9 +262,9 @@ mod tests {
         }
         assert!(videos_query("Ann_1").is_some() && badges_query("Ann_1").is_some());
         for bad in ["", "1\"){id}", "1a"] {
-            assert!(video_query(bad).is_none() && chat_query(bad, &[0]).is_none(), "{bad}");
+            assert!(video_query(bad).is_none() && chat_query(bad, &[Pos(0)]).is_none(), "{bad}");
         }
-        let q = chat_query("12", &[61_500, -5]).unwrap()["query"].to_string();
+        let q = chat_query("12", &[Pos(61_500), Pos(-5)]).unwrap()["query"].to_string();
         assert!(q.contains("contentOffsetSeconds:61)") && q.contains("contentOffsetSeconds:0)"), "{q}");
     }
 

@@ -1,7 +1,7 @@
 //! Turns answers of the real sites into test data, without anything personal. tests/sites/mod.rs plays it back.
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
-use vcc_core::api::Ask;
+use vcc_core::{Now, api::Ask};
 
 /// Parts that are large and that the code never reads.
 const DROP: [&str; 17] = [
@@ -46,7 +46,7 @@ const KEEP: [&str; 18] = [
 ];
 
 /// Sorts the answers by what was asked for.
-pub fn record(seen: &[(Ask, Value)], streamer: &str, now: i64) -> String {
+pub fn record(seen: &[(Ask, Value)], streamer: &str, now: Now) -> String {
     let mut s = Scrub { streamer: streamer.to_lowercase(), names: HashMap::new() };
     let mut twitch = json!({});
     let mut youtube = json!({ "resolve_url": {}, "browse": [], "player": {}, "next": {} });
@@ -85,7 +85,7 @@ pub fn record(seen: &[(Ask, Value)], streamer: &str, now: i64) -> String {
     }
     twitch["chat"] = twitch_chat.into_values().collect();
     youtube["chat"] = youtube_chat.into_values().collect();
-    lines(&json!({ "recorded": now, "twitch": twitch, "youtube": youtube }), 0) + "\n"
+    lines(&json!({ "recorded": now.0, "twitch": twitch, "youtube": youtube }), 0) + "\n"
 }
 
 struct Scrub {

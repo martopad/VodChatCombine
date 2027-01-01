@@ -1,5 +1,9 @@
 //! Links pasted by the user, and working out the same streamer's other channel.
-use crate::{model::*, youtube::Listed};
+use crate::{
+    model::*,
+    time::{Clock, Now},
+    youtube::Listed,
+};
 
 /// Reads a VOD link from either site.
 pub fn parse_vod_link(s: &str) -> Option<(Platform, String)> {
@@ -63,17 +67,18 @@ pub fn same_stream(a: &Vod, b: &Vod) -> bool {
 }
 
 /// Could a listed YouTube video be from `start..end`? Its age text is coarse, so allow slack.
-pub fn plausible(l: &Listed, start: i64, end: i64, now: i64) -> bool {
+pub fn plausible(l: &Listed, start: Clock, end: Clock, now: Now) -> bool {
     const DAY: i64 = 86_400_000;
     l.age.is_none_or(|(young, old)| {
         let slack = DAY + (old - young) / 4;
-        now - old - slack <= end && now - young + slack >= start
+        now.ago(old + slack) <= end && now.ago(young - slack) >= start
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Pos;
     use Platform::*;
 
     #[test]
@@ -117,23 +122,23 @@ mod tests {
     #[test]
     fn links_to_pages_are_understood() {
         for (p, id) in [(Twitch, "123"), (YouTube, "a_b-c_d-e_f")] {
-            assert_eq!(parse_vod_link(&page_url(p, id, 3_723_000)), Some((p, id.into())));
+            assert_eq!(parse_vod_link(&page_url(p, id, Pos(3_723_000))), Some((p, id.into())));
         }
-        assert_eq!(page_url(Twitch, "1", 3_723_000), "https://www.twitch.tv/videos/1?t=1h2m3s");
-        assert_eq!(page_url(YouTube, "a", -5), "https://www.youtube.com/watch?v=a&t=0s");
+        assert_eq!(page_url(Twitch, "1", Pos(3_723_000)), "https://www.twitch.tv/videos/1?t=1h2m3s");
+        assert_eq!(page_url(YouTube, "a", Pos(-5)), "https://www.youtube.com/watch?v=a&t=0s");
     }
 
     #[test]
     fn age_filter() {
         const D: i64 = 86_400_000;
-        let now = 100 * D;
+        let (now, day) = (Now(100 * D), |d: i64| Clock(d * D));
         let l = |a, b| Listed { id: String::new(), age: Some((a * D, b * D)) };
-        assert!(plausible(&l(1, 2), 98 * D, 98 * D + 1, now));
-        assert!(!plausible(&l(1, 2), 80 * D, 80 * D + 1, now));
+        assert!(plausible(&l(1, 2), day(98), day(98) + 1, now));
+        assert!(!plausible(&l(1, 2), day(80), day(80) + 1, now));
         // "2 weeks ago" can mean up to 21 days; allow nearly 3 more on either side.
         for (age, fits) in [(11, false), (12, true), (23, true), (24, false)] {
-            assert_eq!(plausible(&l(14, 21), (100 - age) * D, (100 - age) * D + 1, now), fits, "{age} days");
+            assert_eq!(plausible(&l(14, 21), day(100 - age), day(100 - age) + 1, now), fits, "{age} days");
         }
-        assert!(plausible(&Listed { id: String::new(), age: None }, 0, 1, now));
+        assert!(plausible(&Listed { id: String::new(), age: None }, day(0), day(1), now));
     }
 }

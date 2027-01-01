@@ -167,6 +167,10 @@ A `Broadcast` holds every `Vod` of one stream on both platforms, each with the c
 position 0. `clock(vod, position)` and `locate(platform, clock)` convert between the two, and
 `locate` returns nothing where a platform has no video. See `crates/core/src/model.rs`.
 
+There are three kinds of time: `Clock` is a moment of the stream, `Pos` a place in one video, and `Now`
+the present. Each has its own type, so the compiler refuses to compare or subtract two different ones.
+A length of time is a plain number of milliseconds. See `crates/core/src/time.rs`.
+
 ## 6. Chat loop
 
 - The panel asks both players for their position and state four times a second, and more often

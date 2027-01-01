@@ -1,6 +1,9 @@
 //! Decides when and how to move the picture between the page's own player (the host) and the
 //! other site's player embedded over it (the partner). Pure logic: states in, commands out.
-use crate::model::*;
+use crate::{
+    model::*,
+    time::{Clock, Now, Pos},
+};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -64,8 +67,8 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
-    pub fn pos(&self) -> i64 {
-        (self.t * 1000.) as i64
+    pub fn pos(&self) -> Pos {
+        Pos::from_secs(self.t)
     }
     fn running(&self) -> bool {
         self.ready && !self.paused
@@ -104,23 +107,20 @@ pub enum Cmd {
     },
 }
 
-fn seek(side: Side, pos: i64) -> Cmd {
-    Cmd::Seek { side, t: secs(pos) }
-}
-fn secs(ms: i64) -> f64 {
-    ms as f64 / 1000.
+fn seek(side: Side, pos: Pos) -> Cmd {
+    Cmd::Seek { side, t: pos.secs() }
 }
 
 /// A switch under way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Move {
     to: Side,
-    since: i64,
+    since: Now,
     /// When the player being moved to was last told to play.
-    kicked: Option<i64>,
+    kicked: Option<Now>,
     seeks: u8,
     /// After a seek, do not judge the player before this.
-    wait: i64,
+    wait: Now,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,9 +128,9 @@ enum Phase {
     Idle,
     /// Partner is loading, silently and out of sight.
     Preloading {
-        target: i64,
-        since: i64,
-        kicked: i64,
+        target: Pos,
+        since: Now,
+        kicked: Now,
     },
     Preloaded,
     Moving(Move),
@@ -139,9 +139,9 @@ enum Phase {
 /// Watches over an embedded player that was just switched to, in case it pauses itself.
 #[derive(Clone, Copy, Debug)]
 struct Hold {
-    until: i64,
+    until: Now,
     /// Not before this, to give the last attempt time.
-    next: i64,
+    next: Now,
 }
 
 /// How the user had the shown player.
@@ -154,9 +154,9 @@ struct Wish {
 
 /// What one tick goes by.
 struct Scene<'a> {
-    now: i64,
+    now: Now,
     /// The moment being watched.
-    clock: i64,
+    clock: Clock,
     host: &'a PlayerState,
     partner: Option<&'a PlayerState>,
     b: &'a Broadcast,
@@ -180,16 +180,16 @@ pub struct Switcher {
     /// We are on the other site only because Twitch was muted.
     automatic: bool,
     /// A muted part the user chose to stay in, or where switching failed.
-    declined: Option<Range<i64>>,
+    declined: Option<Range<Clock>>,
     /// The muted part the waiting player is already cued up for.
-    cued: Option<i64>,
+    cued: Option<Clock>,
     /// The embedded player should be there, but has not been since then.
-    lost_since: Option<i64>,
+    lost_since: Option<Now>,
     hold: Option<Hold>,
     wish: Option<Wish>,
-    clock: Option<i64>,
+    clock: Option<Clock>,
     /// After an advert on the newly shown player, go back to this moment.
-    after_ad: Option<i64>,
+    after_ad: Option<Clock>,
     /// Message for the user, and a link that gets them there another way.
     pub problem: Option<(String, Option<String>)>,
 }
@@ -229,13 +229,13 @@ impl Switcher {
         }
     }
     /// The moment being watched. Stands still during adverts.
-    pub fn clock(&self) -> Option<i64> {
+    pub fn clock(&self) -> Option<Clock> {
         self.clock
     }
 
     /// The user asked for this site.
     #[must_use = "the players have to be told"]
-    pub fn request(&mut self, site: Platform, host: Platform, b: &Broadcast, now: i64) -> Vec<Cmd> {
+    pub fn request(&mut self, site: Platform, host: Platform, b: &Broadcast, now: Now) -> Vec<Cmd> {
         let to = if site == host { Host } else { Partner };
         self.automatic = false;
         self.problem = None;
@@ -255,15 +255,15 @@ impl Switcher {
 
     /// The user looks about to ask for the other site.
     #[must_use = "the players have to be told"]
-    pub fn hint(&mut self, host: Platform, b: &Broadcast, now: i64) -> Vec<Cmd> {
+    pub fn hint(&mut self, host: Platform, b: &Broadcast, now: Now) -> Vec<Cmd> {
         match self.clock {
             Some(c) if self.active == Host && self.phase == Phase::Idle => self.preload(host, b, c, now),
             _ => vec![],
         }
     }
 
-    fn start(&mut self, to: Side, now: i64) {
-        self.phase = Phase::Moving(Move { to, since: now, kicked: None, seeks: 0, wait: 0 });
+    fn start(&mut self, to: Side, now: Now) {
+        self.phase = Phase::Moving(Move { to, since: now, kicked: None, seeks: 0, wait: Now(0) });
     }
 
     /// The phase to be in when nothing is going on.
@@ -271,19 +271,19 @@ impl Switcher {
         if self.mounted.is_some() { Phase::Preloaded } else { Phase::Idle }
     }
 
-    fn preload(&mut self, host: Platform, b: &Broadcast, clock: i64, now: i64) -> Vec<Cmd> {
+    fn preload(&mut self, host: Platform, b: &Broadcast, clock: Clock, now: Now) -> Vec<Cmd> {
         let Some((v, pos)) = b.locate(host.other(), clock) else { return vec![] };
-        self.phase = Phase::Preloading { target: pos, since: now, kicked: 0 };
+        self.phase = Phase::Preloading { target: pos, since: now, kicked: Now(0) };
         self.mounted = Some(v.id.clone());
-        vec![Cmd::Mount { site: v.platform, id: v.id.clone(), t: secs(pos) }]
+        vec![Cmd::Mount { site: v.platform, id: v.id.clone(), t: pos.secs() }]
     }
 
-    /// The muted Twitch part (as clock times) covering now, starting within `ahead` ms, or that
+    /// The muted Twitch part covering the moment being watched, starting within `ahead` ms, or that
     /// ended less than `behind` ms ago.
-    fn muted_at(&self, b: &Broadcast, ahead: i64, behind: i64) -> Option<Range<i64>> {
+    fn muted_at(&self, b: &Broadcast, ahead: i64, behind: i64) -> Option<Range<Clock>> {
         let (v, pos) = b.locate(Platform::Twitch, self.clock?)?;
         let r = v.muted.iter().find(|r| r.start <= pos + ahead && pos - behind < r.end)?;
-        Some(r.start + v.start..r.end + v.start)
+        Some(v.clock(r.start)..v.clock(r.end))
     }
 
     /// For the "ask" setting: how long the silence ahead (or around us) lasts.
@@ -302,7 +302,7 @@ impl Switcher {
     #[must_use = "the players have to be told"]
     pub fn tick(
         &mut self,
-        now: i64,
+        now: Now,
         host: &PlayerState,
         partner: Option<&PlayerState>,
         b: &Broadcast,
@@ -434,7 +434,7 @@ impl Switcher {
         cmds
     }
 
-    fn preloading(&mut self, sc: &Scene, cur: &PlayerState, target: i64, since: i64, kicked: i64) -> Vec<Cmd> {
+    fn preloading(&mut self, sc: &Scene, cur: &PlayerState, target: Pos, since: Now, kicked: Now) -> Vec<Cmd> {
         if self.must_leave(sc, cur) {
             // No more time to prepare: a real switch takes over from here.
             self.automatic = true;
@@ -470,7 +470,7 @@ impl Switcher {
         }
         if to == Partner && self.mounted.as_ref() != Some(&v.id) {
             self.mounted = Some(v.id.clone());
-            return vec![Cmd::Mount { site, id: v.id.clone(), t: secs(pos) }];
+            return vec![Cmd::Mount { site, id: v.id.clone(), t: pos.secs() }];
         }
         if sc.now - m.since > TIMEOUT {
             if to == Partner {
@@ -511,7 +511,7 @@ impl Switcher {
         vec![]
     }
 
-    fn commit(&mut self, now: i64, to: Side, from: &PlayerState) -> Vec<Cmd> {
+    fn commit(&mut self, now: Now, to: Side, from: &PlayerState) -> Vec<Cmd> {
         let paused = self.paused_by_user(from);
         self.active = to;
         self.hold = (to == Partner && !paused).then_some(Hold { until: now + HOLD, next: now + INSIST / 2 });
