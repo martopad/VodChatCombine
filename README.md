@@ -73,6 +73,26 @@ hand. It is there so that installed copies can update themselves if releases are
 
 [DESIGN.md](DESIGN.md) explains how syncing works, which requests are made, and why it is built this way.
 
+## Development
+
+    ./check.sh
+
+runs every check: formatting, linting, all tests, and a look at the libraries' licences and known
+problems. It skips what you have no tools for: the panel's tests need Firefox and
+[geckodriver](https://github.com/mozilla/geckodriver/releases), the library check needs
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
+
+| Tests | What they check |
+|-------|-----------------|
+| `crates/core/src` | Each part by itself. Chat loading and switching also face random chats and random users. |
+| `crates/core/tests` | The whole sync, from a link to matching positions, on recordings of three real streams. |
+| `crates/panel/src/tests.rs` | The whole panel in a real Firefox. Only the two sites, the two players and Firefox's extension functions are stand-ins. |
+
+- **Has a site changed?** `cargo run -p vcc-core --example live -- <link to a VOD> <position in seconds>`
+  tries the sync on the real sites, without a browser. Add a file name to save the answers as a new
+  recording, with names, messages and ids replaced.
+- **A longer random search:** `PROPTEST_CASES=100000 cargo test --release -p vcc-core`
+
 ## Licence
 
 [MIT](LICENSE). The extension also contains libraries by other people. Their licences are in its `NOTICES.txt`,

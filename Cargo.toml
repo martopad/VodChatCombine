@@ -14,6 +14,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny" # a panic ends the panel, so handle it, or say why it cannot happen with expect
+
 [profile.release]
 opt-level = "s"
 lto = true
