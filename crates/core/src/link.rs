@@ -87,6 +87,9 @@ mod tests {
             ("https://www.twitch.tv/cohhcarnage", None),
             ("https://evil.example/videos/1", None),
             ("https://youtu.be/short", None),
+            ("https://youtu.be/a_b-c_d-e_f", Some((YouTube, "a_b-c_d-e_f"))),
+            ("https://youtu.be/a_b-c_d-e.f", None),
+            ("https://www.youtube.com/lDqR9cHtAH8", None),
         ] {
             assert_eq!(parse_vod_link(s), want.map(|(p, i)| (p, i.to_string())), "{s}");
         }
@@ -104,6 +107,20 @@ mod tests {
         assert!(same_stream(&yt, &vod(Twitch, "part", 1675, 560)));
         assert!(!same_stream(&yt, &vod(Twitch, "next day", 86_400, 4000)));
         assert!(!same_stream(&yt, &vod(Twitch, "brushes past", 4000, 9000)));
+        let long = vod(YouTube, "y", 0, 1000);
+        for (start, same) in [(900, true), (920, true), (921, false), (950, false)] {
+            assert_eq!(same_stream(&long, &vod(Twitch, "100 s", start, 100)), same, "{start}");
+        }
+        assert!(!same_stream(&long, &vod(Twitch, "empty", 500, 0)));
+    }
+
+    #[test]
+    fn links_to_pages_are_understood() {
+        for (p, id) in [(Twitch, "123"), (YouTube, "a_b-c_d-e_f")] {
+            assert_eq!(parse_vod_link(&page_url(p, id, 3_723_000)), Some((p, id.into())));
+        }
+        assert_eq!(page_url(Twitch, "1", 3_723_000), "https://www.twitch.tv/videos/1?t=1h2m3s");
+        assert_eq!(page_url(YouTube, "a", -5), "https://www.youtube.com/watch?v=a&t=0s");
     }
 
     #[test]
@@ -113,7 +130,10 @@ mod tests {
         let l = |a, b| Listed { id: String::new(), age: Some((a * D, b * D)) };
         assert!(plausible(&l(1, 2), 98 * D, 98 * D + 1, now));
         assert!(!plausible(&l(1, 2), 80 * D, 80 * D + 1, now));
-        assert!(plausible(&l(14, 21), 80 * D, 80 * D + 1, now));
+        // "2 weeks ago" can mean up to 21 days; allow nearly 3 more on either side.
+        for (age, fits) in [(11, false), (12, true), (23, true), (24, false)] {
+            assert_eq!(plausible(&l(14, 21), (100 - age) * D, (100 - age) * D + 1, now), fits, "{age} days");
+        }
         assert!(plausible(&Listed { id: String::new(), age: None }, 0, 1, now));
     }
 }
