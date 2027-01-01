@@ -303,7 +303,7 @@ fn load_chat(app: &Shared) {
                 a.continuations.insert(req.vod.clone(), t);
             }
             match result {
-                Ok(Some(pages)) => a.feeds[i].apply(&req, pages, &mut a.b, &mut a.store),
+                Ok(Some(pages)) => a.feeds[i].apply(&req, pages, &mut a.b, &mut a.store, now()),
                 Ok(None) => {
                     a.no_chat.push(req.vod.clone());
                     a.feeds[i].restart();

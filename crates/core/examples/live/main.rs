@@ -13,7 +13,7 @@ use std::{
     cell::RefCell,
     io::Write,
     process::{Command, Stdio},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use vcc_core::{api::*, feed::*, pair::*, *};
 
@@ -43,7 +43,8 @@ fn main() -> Result<(), String> {
     let mut store = Store::default();
     for p in [Platform::Twitch, Platform::YouTube] {
         let clock = b.clock(site, &id, pos).ok_or(usage)?;
-        now_or_never(load_chat(&net, &mut Feed::new(p), &mut b, &mut store, clock))?;
+        let pause = |ms: i64| std::thread::sleep(Duration::from_millis(ms.unsigned_abs()));
+        now_or_never(load_chat(&net, &mut Feed::new(p), &mut b, &mut store, clock, pause))?;
         let all = store.between(Clock(0), now.ago(0)).filter(|m| m.platform == p).count();
         println!("{}: {all} chat messages", p.name());
     }

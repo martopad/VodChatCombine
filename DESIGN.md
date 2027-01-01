@@ -125,6 +125,9 @@ Header `Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko` (the Twitch website's own pub
 - Positions are whole seconds, so a page that begins in the same second as the last one ended may still
   miss messages in between. Only treat pages as joined if they overlap.
 - Asking for a position past the end makes Twitch answer the whole request with `service error`.
+- Asked too often (about 12 such requests in two seconds), Twitch sends pages with no messages and
+  `hasNextPage: false` for some 6 seconds, and no error. Otherwise even the last page of a VOD has messages
+  in it; only a VOD in which nobody ever wrote looks the same. So ask again a few times before believing it.
 - Muted parts come in 180 s blocks, sometimes back to back. Merge neighbours.
 
 ### YouTube: `POST https://www.youtube.com/youtubei/v1/<endpoint>?prettyPrint=false`
