@@ -205,7 +205,8 @@ Time until the other video is playing:
 | Members-only or subscriber-only VOD | Show the chat that is available and disable the switch. |
 | Twitch VOD expired (usually 7-60 days, but one channel still had VODs from 7 months ago) | Its chat is gone too. YouTube still works alone. |
 | Twitch content warning ("Start Watching") | Seen once while logged out. The embed may need one click before it plays. |
-| The embedded player pauses itself just after a switch (seen on Twitch's) | Start it again for the first 3 s. |
+| The embedded player pauses itself just after a switch (seen on Twitch's) | Start it again for its first 3 s of playing. Adverts and loading do not count. |
+| The embedded player disappears, or the page replaces it | Go back to the page's own player, as loud and as paused as the user had it. The next switch loads a fresh one. |
 | A site sends something unexpected | Skip what cannot be read. |
 | No matching VOD | Show the one chat, plus a box to paste a link. |
 | Moving between videos without a page load (both sites do this) | Watch for address changes and rebuild. |
