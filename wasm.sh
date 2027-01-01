@@ -1,4 +1,4 @@
-# Used by build.sh: `wasm_cargo build ...` runs cargo for WebAssembly.
+# Used by build.sh and check.sh: `wasm_cargo build ...` runs cargo for WebAssembly.
 target=wasm32-unknown-unknown
 
 wasm_cargo() {
