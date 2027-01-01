@@ -33,11 +33,18 @@ impl Site {
     }
     /// Lets the feed load all it wants for this moment.
     fn fill(&mut self, f: &mut Feed, s: &mut Store, clock: Clock) {
+        let mut now = Now(0);
         for _ in 0..200 {
-            let Some(r) = f.plan(&self.b, s, clock, Now(0), &[]) else { return };
+            let Some(r) = f.plan(&self.b, s, clock, now, &[]) else {
+                if f.retry_at <= now {
+                    return;
+                }
+                now = f.retry_at;
+                continue;
+            };
             let v = self.b.get(r.platform, &r.vod).unwrap().clone();
             let pages = r.positions.iter().map(|p| self.page(&v, *p)).collect();
-            f.apply(&r, pages, &mut self.b, s);
+            f.apply(&r, pages, &mut self.b, s, now);
             self.requests += 1;
         }
         panic!("never finishes: {f:?}");
@@ -158,11 +165,11 @@ fn jumping_discards_late_answers() {
     assert_eq!(f.plan(&site.b, &mut s, Clock(100_000), Now(0), &[]), None, "one at a time");
     let new = f.plan(&site.b, &mut s, Clock(5_000_000), Now(0), &[]).unwrap();
     let v = site.b.vods[0].clone();
-    f.apply(&old, vec![site.page(&v, Pos(70_000))], &mut site.b, &mut s);
+    f.apply(&old, vec![site.page(&v, Pos(70_000))], &mut site.b, &mut s, Now(0));
     f.fail(&old, "x".into(), Now(0));
     f.fail(&old, "x".into(), Now(0));
     assert!(clocks(&s, 0, 9_000_000).is_empty() && f.error.is_none());
-    f.apply(&new, vec![site.page(&v, new.positions[0])], &mut site.b, &mut s);
+    f.apply(&new, vec![site.page(&v, new.positions[0])], &mut site.b, &mut s, Now(0));
     assert!(!clocks(&s, 0, 9_000_000).is_empty());
 }
 
@@ -211,7 +218,7 @@ fn chat_corrects_the_start_of_the_video() {
         let mut b = Broadcast { vods: vec![Vod { start: Clock(known), source, ..vod(YouTube, "y", 0, 9_000) }], nudge: 0 };
         let (mut f, mut s) = (Feed::new(YouTube), Store::default());
         let r = f.plan(&b, &mut s, Clock(1_000_000), Now(0), &[]).unwrap();
-        f.apply(&r, vec![Page { start: seen.map(Clock), ..Page::default() }], &mut b, &mut s);
+        f.apply(&r, vec![Page { start: seen.map(Clock), ..Page::default() }], &mut b, &mut s, Now(0));
         (b.vods[0].start.0, b.vods[0].source)
     };
     use StartSource::*;
@@ -242,10 +249,43 @@ fn failures_back_off_and_do_not_block_the_other_chat() {
     assert_eq!(drawn(&feeds), (Clock(570_000), Clock(600_000)));
     // Once it works again, it counts again.
     let r = feeds[0].plan(&b, &mut s, Clock(600_000), now, &[]).unwrap();
-    let page = Page { lo: Pos(560_000), hi: Pos(580_000), more: true, ..Page::default() };
-    feeds[0].apply(&r, vec![page], &mut b.clone(), &mut s);
+    let msgs = vec![msg(Twitch, Clock(580_000))];
+    let page = Page { msgs, lo: Pos(560_000), hi: Pos(580_000), more: true, ..Page::default() };
+    feeds[0].apply(&r, vec![page], &mut b.clone(), &mut s, now);
     assert!(feeds[0].error.is_none());
     assert_eq!(drawn(&feeds), (Clock(570_000), Clock(580_000)));
+}
+
+/// Asked too often, Twitch sends empty pages for some seconds, without calling it an error.
+#[test]
+fn an_empty_twitch_page_is_not_silence() {
+    let mut b = Broadcast { vods: vec![vod(Twitch, "1", 0, 7200)], nudge: 0 };
+    let mut s = Store::default();
+    // Sends empty pages until the loader gives up asking. Returns how long that took.
+    let mut wait = |f: &mut Feed, b: &mut Broadcast| {
+        (0..20).map(|i| Now(i * 1_000)).find(|now| {
+            let r = f.plan(b, &mut s, Clock(600_000), *now, &[]);
+            if let Some(r) = r {
+                f.apply(&r, vec![Page::default(); r.positions.len()], b, &mut s, *now);
+            }
+            f.to == b.vods[0].end()
+        })
+    };
+    b.vods[0].source = StartSource::Metadata;
+    let mut f = Feed::new(Twitch);
+    assert_eq!(wait(&mut f, &mut b), Some(Now(14_000)), "perhaps nobody ever wrote anything");
+    assert!(f.error.is_none());
+    // This one has shown messages before.
+    b.vods[0].source = StartSource::Chat;
+    let mut f = Feed::new(Twitch);
+    assert_eq!(wait(&mut f, &mut b), None);
+    assert_eq!((f.to, f.error.as_deref()), (Clock(570_000), Some("no messages came")));
+    // On YouTube, an empty page is just that.
+    let mut y = Broadcast { vods: vec![vod(YouTube, "1", 0, 7200)], nudge: 0 };
+    let mut f = Feed::new(YouTube);
+    let r = f.plan(&y, &mut Store::default(), Clock(600_000), Now(0), &[]).unwrap();
+    f.apply(&r, vec![Page { more: true, ..Page::default() }], &mut y, &mut Store::default(), Now(0));
+    assert_eq!((f.to, f.error), (Clock(580_000), None));
 }
 
 #[test]

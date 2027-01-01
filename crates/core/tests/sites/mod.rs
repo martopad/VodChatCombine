@@ -1,6 +1,6 @@
 //! The two sites, played back from recordings of real streams. examples/live makes the recordings.
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use vcc_core::{
     Now, Platform,
     api::{Ask, Net},
@@ -15,6 +15,8 @@ pub struct Sites {
     pub asked: RefCell<Vec<String>>,
     /// What to answer with an error instead.
     pub broken: Vec<&'static str>,
+    /// How many more requests for chat Twitch answers with empty pages.
+    pub refuses: Cell<usize>,
     /// The answer of any other site.
     pub extra: Value,
 }
@@ -29,6 +31,7 @@ impl Sites {
             youtube: j["youtube"].take(),
             asked: RefCell::default(),
             broken: vec![],
+            refuses: Cell::default(),
             extra: Value::Null,
         }
     }
@@ -88,11 +91,14 @@ impl Sites {
         let all = self.twitch["chat"].as_array().expect("a recording");
         let len = self.twitch["video"]["data"]["video"]["lengthSeconds"].as_i64().expect("a recording");
         let (mut data, mut errors) = (json!({}), vec![]);
+        let refuse = self.refuses.replace(self.refuses.get().saturating_sub(1)) > 0;
         for (i, rest) in query.split("contentOffsetSeconds:").skip(1).enumerate() {
             let at: i64 = rest.split(')').next().and_then(|n| n.parse().ok()).expect("a position");
             let key = format!("p{i}");
             if vod != self.id(Platform::Twitch) {
                 data[key] = Value::Null;
+            } else if refuse {
+                data[key] = json!({ "comments": { "pageInfo": { "hasNextPage": false }, "edges": [] } });
             } else if at > len + 2 {
                 errors.push(json!({ "message": "service error", "path": [key, "comments"] }));
             } else {

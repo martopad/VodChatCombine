@@ -34,7 +34,8 @@ pub struct Feed {
     /// How much time one page covers, learned as we go.
     span: i64,
     failures: u32,
-    retry_at: Now,
+    /// Nothing is asked for before this.
+    pub retry_at: Now,
     pub error: Option<String>,
 }
 
@@ -104,12 +105,20 @@ impl Feed {
     }
 
     /// Files the answer. Also corrects the VOD's start from the chat's timestamps.
-    pub fn apply(&mut self, req: &Request, pages: Vec<Page>, b: &mut Broadcast, store: &mut Store) {
+    pub fn apply(&mut self, req: &Request, pages: Vec<Page>, b: &mut Broadcast, store: &mut Store, now: Now) {
         if req.generation != self.generation {
             return;
         }
+        let Some(vod) = b.get_mut(req.platform, &req.vod) else {
+            self.busy = false;
+            return;
+        };
+        // Asked too often, Twitch sends empty pages for some seconds. A VOD in which nobody ever wrote looks the same.
+        let empty = req.platform == Platform::Twitch && pages.first().is_none_or(|p| p.msgs.is_empty());
+        if empty && (vod.source == StartSource::Chat || self.failures < 3) {
+            return self.fail(req, "no messages came".into(), now);
+        }
         (self.busy, self.failures, self.error) = (false, 0, None);
-        let Some(vod) = b.get_mut(req.platform, &req.vod) else { return };
         let first = req.positions[0];
         let mut cover = first;
         let mut finished = false;

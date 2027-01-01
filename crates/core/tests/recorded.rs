@@ -7,6 +7,7 @@ mod sites;
 use drive::{load_chat, now_or_never};
 use serde_json::{Value, json};
 use sites::Sites;
+use std::cell::Cell;
 use vcc_core::{Platform::*, feed::*, pair::*, *};
 
 fn open(net: &Sites, site: Platform) -> Watching {
@@ -38,7 +39,7 @@ fn sync_matches_the_sound() {
         for p in [Twitch, YouTube] {
             let clock = b.clock(Twitch, &net.id(Twitch), pos).unwrap();
             let mut feed = Feed::new(p);
-            now_or_never(load_chat(&net, &mut feed, &mut b, &mut store, clock)).unwrap();
+            now_or_never(load_chat(&net, &mut feed, &mut b, &mut store, clock, |_| ())).unwrap();
             assert!(store.between(Clock(0), net.now.ago(0)).any(|m| m.platform == p), "stream {stream}: no chat from {p:?}");
         }
         let by_chat = offset(&b, &net, pos);
@@ -182,7 +183,7 @@ fn a_video_without_chat_does_not_hold_up_the_other() {
     let mut b = Broadcast { vods: vec![open(&net, YouTube).vod().clone()], nudge: 0 };
     let mut feed = Feed::new(YouTube);
     let clock = b.clock(YouTube, &id, Pos(7_200_000)).unwrap();
-    now_or_never(load_chat(&net, &mut feed, &mut b, &mut Store::default(), clock)).unwrap();
+    now_or_never(load_chat(&net, &mut feed, &mut b, &mut Store::default(), clock, |_| ())).unwrap();
     assert_eq!((net.count("next"), net.count("get_live_chat_replay")), (1, 0));
     assert!(drawable(&[feed], clock).1 >= clock);
 }
@@ -205,9 +206,24 @@ fn errors_are_reported_or_worked_around() {
         let net = with(what);
         let mut b = Broadcast { vods: vec![open(&net, site).vod().clone()], nudge: 0 };
         let clock = b.clock(site, &net.id(site), Pos(7_200_000)).unwrap();
-        let result = now_or_never(load_chat(&net, &mut Feed::new(site), &mut b, &mut Store::default(), clock));
-        assert_eq!(result, Err("error 500".into()), "{what}");
+        let waited = Cell::new(0);
+        let pause = |ms| waited.set(waited.get() + ms);
+        let result = now_or_never(load_chat(&net, &mut Feed::new(site), &mut b, &mut Store::default(), clock, pause));
+        assert_eq!((result, waited.get()), (Err("error 500".into()), 14_000), "{what}");
     }
+}
+
+#[test]
+fn chat_comes_back_after_twitch_had_enough() {
+    // For some seconds, it sends empty pages and calls them the end of the chat.
+    let net = Sites::load(1);
+    let mut b = Broadcast { vods: vec![open(&net, Twitch).vod().clone()], nudge: 0 };
+    let clock = b.clock(Twitch, &net.id(Twitch), Pos(7_200_000)).unwrap();
+    net.refuses.set(3);
+    let (mut feed, mut store) = (Feed::new(Twitch), Store::default());
+    now_or_never(load_chat(&net, &mut feed, &mut b, &mut store, clock, |_| ())).unwrap();
+    assert!(net.refuses.get() == 0 && feed.error.is_none());
+    assert!(store.between(clock - 30_000, clock).count() > 5);
 }
 
 #[test]
