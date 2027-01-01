@@ -10,7 +10,7 @@ wasm_cargo() {
     # No wasm32 target installed (as on Gentoo without USE=wasm): build it from Rust's own sources.
     echo "No $target target found; building the standard library from source." >&2
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER=${WASM_LD:-wasm-ld} RUSTC_BOOTSTRAP=1 \
-      cargo "$command" --locked --target $target -Z build-std=std,panic_abort "$@"
+      cargo "$command" --locked --target $target -Z build-std=std,panic_abort,test "$@"
   fi
 }
 

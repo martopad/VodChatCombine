@@ -210,7 +210,7 @@ Time until the other video is playing:
 | Twitch content warning ("Start Watching") | Seen once while logged out. The embed may need one click before it plays. |
 | The embedded player pauses itself just after a switch (seen on Twitch's) | Start it again for its first 3 s of playing. Adverts and loading do not count. |
 | The embedded player disappears, or the page replaces it | Go back to the page's own player, as loud and as paused as the user had it. The next switch loads a fresh one. |
-| A site sends something unexpected | Skip what cannot be read. |
+| A site sends something unexpected | Skip what cannot be read. If the panel does crash, it says so instead of standing still. |
 | No matching VOD | Show the one chat, plus a box to paste a link. |
 | Moving between videos without a page load (both sites do this) | Watch for address changes and rebuild. |
 
