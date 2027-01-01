@@ -78,9 +78,9 @@ hand. It is there so that installed copies can update themselves if releases are
     ./check.sh
 
 runs every check: formatting, linting, all tests, and a look at the libraries' licences and known
-problems. It skips what you have no tools for: the panel's tests need Firefox and
-[geckodriver](https://github.com/mozilla/geckodriver/releases), the library check needs
-[cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
+problems. GitHub runs the same script on every push. It skips what you have no tools for: the panel's
+tests need Firefox and [geckodriver](https://github.com/mozilla/geckodriver/releases), the library check
+needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
 
 | Tests | What they check |
 |-------|-----------------|
@@ -93,6 +93,7 @@ problems. It skips what you have no tools for: the panel's tests need Firefox an
   recording, with names, messages and ids replaced.
 - **Would the tests notice a bug?** `cargo mutants` (from [cargo-mutants](https://mutants.rs)) plants about
   800 small bugs in the core, one at a time, and lists those that no test notices. It takes a few minutes.
+  GitHub does it for changed lines only.
 - **A longer random search:** `PROPTEST_CASES=100000 cargo test --release -p vcc-core`
 
 ## Licence
