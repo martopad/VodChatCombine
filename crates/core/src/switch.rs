@@ -21,6 +21,9 @@ const LOST: i64 = 5_000;
 const HOLD: i64 = 3_000;
 /// Good enough alignment for a switch.
 const CLOSE: i64 = 350;
+/// Close enough when nothing better can be had.
+const NEAR: i64 = 5_000;
+const MAX_SEEKS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,7 +104,26 @@ pub enum Cmd {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+fn seek(side: Side, pos: i64) -> Cmd {
+    Cmd::Seek { side, t: secs(pos) }
+}
+fn secs(ms: i64) -> f64 {
+    ms as f64 / 1000.
+}
+
+/// A switch under way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Move {
+    to: Side,
+    since: i64,
+    /// When the player being moved to was last told to play.
+    kicked: Option<i64>,
+    seeks: u8,
+    /// After a seek, do not judge the player before this.
+    wait: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Idle,
     /// Partner is loading, silently and out of sight.
@@ -111,14 +133,43 @@ enum Phase {
         kicked: i64,
     },
     Preloaded,
-    /// `wait`: after a seek, do not judge the player before this.
-    Moving {
-        to: Side,
-        since: i64,
-        kicked: Option<i64>,
-        seeks: u8,
-        wait: i64,
-    },
+    Moving(Move),
+}
+
+/// Watches over an embedded player that was just switched to, in case it pauses itself.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    until: i64,
+    /// Not before this, to give the last attempt time.
+    next: i64,
+}
+
+/// How the user had the shown player.
+#[derive(Clone, Copy, Debug)]
+struct Wish {
+    paused: bool,
+    vol: f64,
+    muted: bool,
+}
+
+/// What one tick goes by.
+struct Scene<'a> {
+    now: i64,
+    /// The moment being watched.
+    clock: i64,
+    host: &'a PlayerState,
+    partner: Option<&'a PlayerState>,
+    b: &'a Broadcast,
+    mode: AutoMode,
+}
+
+impl<'a> Scene<'a> {
+    fn player(&self, side: Side) -> Option<&'a PlayerState> {
+        match side {
+            Host => Some(self.host),
+            Partner => self.partner,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -132,9 +183,10 @@ pub struct Switcher {
     declined: Option<Range<i64>>,
     /// The muted part the waiting player is already cued up for.
     cued: Option<i64>,
+    /// The embedded player should be there, but has not been since then.
     lost_since: Option<i64>,
-    /// Keep the newly shown player going until this time; `next` paces the attempts.
-    hold: Option<(i64, i64)>,
+    hold: Option<Hold>,
+    wish: Option<Wish>,
     clock: Option<i64>,
     /// After an advert on the newly shown player, go back to this moment.
     after_ad: Option<i64>,
@@ -153,6 +205,7 @@ impl Default for Switcher {
             cued: None,
             lost_since: None,
             hold: None,
+            wish: None,
             clock: None,
             after_ad: None,
             problem: None,
@@ -167,11 +220,11 @@ impl Switcher {
     }
     /// True while waiting on players, when it is worth checking them more often.
     pub fn in_motion(&self) -> bool {
-        matches!(self.phase, Phase::Moving { .. } | Phase::Preloading { .. })
+        matches!(self.phase, Phase::Moving(_) | Phase::Preloading { .. })
     }
     pub fn moving_to(&self, host: Platform) -> Option<Platform> {
         match self.phase {
-            Phase::Moving { to, .. } => Some(if to == Host { host } else { host.other() }),
+            Phase::Moving(m) => Some(if m.to == Host { host } else { host.other() }),
             _ => None,
         }
     }
@@ -181,25 +234,27 @@ impl Switcher {
     }
 
     /// The user asked for this site.
+    #[must_use = "the players have to be told"]
     pub fn request(&mut self, site: Platform, host: Platform, b: &Broadcast, now: i64) -> Vec<Cmd> {
         let to = if site == host { Host } else { Partner };
         self.automatic = false;
         self.problem = None;
         if site == Platform::Twitch {
-            self.declined = self.muted_at(b, 0, 0).map(|(r, _)| r);
+            self.declined = self.muted_at(b, 0, 0);
         }
-        if to == self.active && !matches!(self.phase, Phase::Moving { .. }) {
+        if to != self.active {
+            self.start(to, now);
             return vec![];
         }
-        if to == self.active {
-            self.phase = if self.mounted.is_some() { Phase::Preloaded } else { Phase::Idle };
-            return vec![Cmd::Pause { side: to.other() }];
+        if self.moving_to(host).is_none() {
+            return vec![];
         }
-        self.start(to, now);
-        vec![]
+        self.phase = self.rest();
+        vec![Cmd::Pause { side: to.other() }]
     }
 
     /// The user looks about to ask for the other site.
+    #[must_use = "the players have to be told"]
     pub fn hint(&mut self, host: Platform, b: &Broadcast, now: i64) -> Vec<Cmd> {
         match self.clock {
             Some(c) if self.active == Host && self.phase == Phase::Idle => self.preload(host, b, c, now),
@@ -208,35 +263,43 @@ impl Switcher {
     }
 
     fn start(&mut self, to: Side, now: i64) {
-        self.phase = Phase::Moving { to, since: now, kicked: None, seeks: 0, wait: 0 };
+        self.phase = Phase::Moving(Move { to, since: now, kicked: None, seeks: 0, wait: 0 });
+    }
+
+    /// The phase to be in when nothing is going on.
+    fn rest(&self) -> Phase {
+        if self.mounted.is_some() { Phase::Preloaded } else { Phase::Idle }
     }
 
     fn preload(&mut self, host: Platform, b: &Broadcast, clock: i64, now: i64) -> Vec<Cmd> {
         let Some((v, pos)) = b.locate(host.other(), clock) else { return vec![] };
         self.phase = Phase::Preloading { target: pos, since: now, kicked: 0 };
-        if self.mounted.as_ref() == Some(&v.id) {
-            return vec![];
-        }
         self.mounted = Some(v.id.clone());
-        vec![Cmd::Mount { site: v.platform, id: v.id.clone(), t: pos as f64 / 1000. }]
+        vec![Cmd::Mount { site: v.platform, id: v.id.clone(), t: secs(pos) }]
     }
 
-    /// The muted Twitch part (as clock times) covering now, or starting within `ahead` ms.
-    fn muted_at(&self, b: &Broadcast, ahead: i64, behind: i64) -> Option<(Range<i64>, i64)> {
-        let clock = self.clock?;
-        let (v, pos) = b.locate(Platform::Twitch, clock)?;
+    /// The muted Twitch part (as clock times) covering now, starting within `ahead` ms, or that
+    /// ended less than `behind` ms ago.
+    fn muted_at(&self, b: &Broadcast, ahead: i64, behind: i64) -> Option<Range<i64>> {
+        let (v, pos) = b.locate(Platform::Twitch, self.clock?)?;
         let r = v.muted.iter().find(|r| r.start <= pos + ahead && pos - behind < r.end)?;
-        Some((r.start + v.start..r.end + v.start, r.start + v.start))
+        Some(r.start + v.start..r.end + v.start)
     }
 
     /// For the "ask" setting: how long the silence ahead (or around us) lasts.
     pub fn muted_soon(&self, host: Platform, b: &Broadcast) -> Option<i64> {
         let on = if self.active == Host { host } else { host.other() };
-        let (r, _) = self.muted_at(b, PRELOAD, 0).filter(|_| on == Platform::Twitch)?;
-        b.locate(Platform::YouTube, self.clock?)?;
-        (self.declined.as_ref() != Some(&r)).then(|| r.end - r.start.max(self.clock.unwrap_or(0)))
+        let clock = self.clock.filter(|c| on == Platform::Twitch && b.locate(Platform::YouTube, *c).is_some())?;
+        let part = self.muted_at(b, PRELOAD, 0).filter(|r| self.declined.as_ref() != Some(r))?;
+        Some(part.end - part.start.max(clock))
     }
 
+    /// Just after a switch, an embedded player may have paused itself.
+    fn paused_by_user(&self, p: &PlayerState) -> bool {
+        p.paused && self.hold.is_none()
+    }
+
+    #[must_use = "the players have to be told"]
     pub fn tick(
         &mut self,
         now: i64,
@@ -247,197 +310,218 @@ impl Switcher {
     ) -> Vec<Cmd> {
         // Ignore a partner frame that is not the video we asked for.
         let partner = partner.filter(|p| self.mounted.as_ref() == Some(&p.id));
-        let on = |s: Side| if s == Host { Some(host) } else { partner };
-        let Some(cur) = on(self.active) else {
-            if now - *self.lost_since.get_or_insert(now) < LOST {
-                return vec![];
-            }
-            let back = self.clock.and_then(|c| b.locate(host.site, c)).filter(|(v, _)| v.id == host.id).map(|(_, pos)| pos);
-            let clock = self.clock;
-            *self = Self { clock, problem: Some(("The embedded player stopped responding.".into(), None)), ..Self::default() };
-            let mut c = vec![Cmd::Show { on: false }];
-            c.extend(back.map(|pos| Cmd::Seek { side: Host, t: pos as f64 / 1000. }));
-            return c;
-        };
-        self.lost_since = None;
+        let waiting = self.active == Host && self.in_motion();
+        if partner.is_some() || self.mounted.is_none() || waiting {
+            self.lost_since = None;
+        } else if now - *self.lost_since.get_or_insert(now) >= LOST {
+            return self.lost(host, b);
+        }
+        let Some(cur) = (if self.active == Host { Some(host) } else { partner }) else { return vec![] };
+
+        let moving = matches!(self.phase, Phase::Moving(_));
+        self.hold = self.hold.filter(|h| moving || now <= h.until).map(|h| {
+            // Only time spent playing counts.
+            if moving || cur.ad || !cur.ready { Hold { until: now + HOLD, ..h } } else { h }
+        });
+        if cur.ad && cur.paused && !moving {
+            self.hold = None; // adverts do not pause themselves
+        }
+        self.wish = Some(Wish { paused: self.paused_by_user(cur), vol: cur.vol, muted: cur.muted });
         if !cur.ad {
             if let Some(back_to) = self.after_ad.take() {
                 let here = b.clock(cur.site, &cur.id, cur.pos());
                 if let Some((_, pos)) = b.locate(cur.site, back_to).filter(|_| here.is_some_and(|h| (h - back_to).abs() > 2_000))
                 {
-                    return vec![Cmd::Seek { side: self.active, t: pos as f64 / 1000. }];
+                    return vec![seek(self.active, pos)];
                 }
             }
             self.clock = b.clock(cur.site, &cur.id, cur.pos()).or(self.clock);
         }
-        let Some(clock) = self.clock else { return vec![] };
+        let Some(clock) = self.clock else {
+            // The page opened with an advert. Until it ends there is no moment to move to.
+            if let Phase::Moving(m) = &mut self.phase {
+                m.since = now;
+            }
+            return vec![];
+        };
 
-        match self.phase.clone() {
-            Phase::Idle | Phase::Preloaded => self.settled(now, cur, on(self.active.other()), host.site, b, mode, clock),
-            Phase::Preloading { target, since, kicked } => {
-                // Plans change: a real switch takes over from here.
-                if mode == AutoMode::Auto
-                    && self.active == Host
-                    && host.site == Platform::Twitch
-                    && !host.paused
-                    && self.muted_at(b, EARLY, 0).is_some_and(|(r, _)| self.declined.as_ref() != Some(&r))
-                {
-                    self.automatic = true;
-                    self.start(Partner, now);
-                    return vec![];
-                }
-                let Some(p) = partner else {
-                    if now - since > TIMEOUT {
-                        self.phase = Phase::Preloaded; // leave it; a real switch will report the problem
-                    }
-                    return vec![];
-                };
-                if p.running() || p.ad {
-                    self.phase = Phase::Preloaded;
-                    return vec![Cmd::Pause { side: Partner }, Cmd::Seek { side: Partner, t: target as f64 / 1000. }];
-                }
-                if now - since > TIMEOUT {
-                    self.phase = Phase::Preloaded;
-                } else if now - kicked > INSIST {
-                    self.phase = Phase::Preloading { target, since, kicked: now };
-                    return vec![Cmd::Audio { side: Partner, vol: p.vol, muted: true }, Cmd::Play { side: Partner }];
-                }
-                vec![]
-            }
-            Phase::Moving { to, since, kicked, seeks, wait } => {
-                self.moving(now, (to, since, kicked, seeks, wait), cur, on(to), host, b, clock)
-            }
+        let sc = Scene { now, clock, host, partner, b, mode };
+        match self.phase {
+            Phase::Idle | Phase::Preloaded => self.settled(&sc, cur),
+            Phase::Preloading { target, since, kicked } => self.preloading(&sc, cur, target, since, kicked),
+            Phase::Moving(m) => self.moving(&sc, m, cur),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn settled(
-        &mut self,
-        now: i64,
-        cur: &PlayerState,
-        idle: Option<&PlayerState>,
-        host: Platform,
-        b: &Broadcast,
-        mode: AutoMode,
-        clock: i64,
-    ) -> Vec<Cmd> {
+    /// The page threw the embedded player away, or it crashed.
+    fn lost(&mut self, host: &PlayerState, b: &Broadcast) -> Vec<Cmd> {
+        if self.active == Host {
+            // Nobody was watching it. Load it afresh when it is needed.
+            (self.mounted, self.cued, self.lost_since, self.phase) = (None, None, None, Phase::Idle);
+            return vec![];
+        }
+        let back = self.clock.and_then(|c| b.locate(host.site, c)).filter(|(v, _)| v.id == host.id).map(|(_, pos)| pos);
+        *self = Self {
+            clock: self.clock,
+            declined: self.declined.take(),
+            wish: self.wish,
+            problem: Some(("The embedded player stopped responding.".into(), None)),
+            ..Self::default()
+        };
+        let mut c = vec![Cmd::Show { on: false }];
+        c.extend(back.map(|pos| seek(Host, pos)));
+        if let Some(w) = self.wish {
+            c.push(Cmd::Audio { side: Host, vol: w.vol, muted: w.muted });
+            c.push(if w.paused { Cmd::Pause { side: Host } } else { Cmd::Play { side: Host } });
+        }
+        c
+    }
+
+    /// Twitch is silent, or about to be, and the user wants to be moved.
+    fn must_leave(&self, sc: &Scene, cur: &PlayerState) -> bool {
+        sc.mode == AutoMode::Auto
+            && cur.site == Platform::Twitch
+            && !cur.paused
+            && self.muted_at(sc.b, EARLY, 0).is_some_and(|r| self.declined.as_ref() != Some(&r))
+            && sc.b.locate(Platform::YouTube, sc.clock).is_some()
+    }
+
+    fn settled(&mut self, sc: &Scene, cur: &PlayerState) -> Vec<Cmd> {
+        let other = self.active.other();
+        let idle = sc.player(other);
         // Keyboard shortcuts can wake the covered player.
         if idle.is_some_and(|p| !p.paused && !p.ad) {
-            return vec![Cmd::Pause { side: self.active.other() }];
+            return vec![Cmd::Pause { side: other }];
         }
-        if let Some((until, next)) = self.hold {
-            if now > until {
-                self.hold = None;
-            } else if cur.paused && now >= next {
-                self.hold = Some((until, now + INSIST / 2));
-                return vec![Cmd::Play { side: self.active }];
+        if let Some(h) = self.hold.as_mut().filter(|h| cur.paused && sc.now >= h.next) {
+            h.next = sc.now + INSIST / 2;
+            return vec![Cmd::Play { side: self.active }];
+        }
+        if cur.site == Platform::YouTube {
+            // Once sound is back, return, unless Twitch's video of this moment is on another page.
+            let there = || {
+                let v = sc.b.locate(Platform::Twitch, sc.clock);
+                v.is_some_and(|(v, _)| other == Partner || v.id == sc.host.id)
+            };
+            if self.automatic && self.muted_at(sc.b, PRELOAD, LATE).is_none() && there() {
+                self.start(other, sc.now);
+            }
+            return vec![];
+        }
+        if self.must_leave(sc, cur) {
+            self.automatic = true;
+            self.start(other, sc.now);
+            return vec![];
+        }
+        let Some(part) = self.muted_at(sc.b, PRELOAD, 0) else {
+            self.declined = None;
+            return vec![];
+        };
+        if sc.mode == AutoMode::Off || self.declined.as_ref() == Some(&part) || self.cued == Some(part.start) {
+            return vec![];
+        }
+        let at = part.start.max(sc.clock);
+        let cmds = if self.phase == Phase::Idle {
+            self.preload(sc.host.site, sc.b, at, sc.now)
+        } else {
+            let cue = sc.b.locate(Platform::YouTube, at).filter(|(v, _)| idle.is_some_and(|p| p.id == v.id));
+            cue.map(|(_, pos)| seek(other, pos)).into_iter().collect()
+        };
+        // With nothing to do, the other video may just not have been found yet. Look again next time.
+        if !cmds.is_empty() {
+            self.cued = Some(part.start);
+        }
+        cmds
+    }
+
+    fn preloading(&mut self, sc: &Scene, cur: &PlayerState, target: i64, since: i64, kicked: i64) -> Vec<Cmd> {
+        if self.must_leave(sc, cur) {
+            // No more time to prepare: a real switch takes over from here.
+            self.automatic = true;
+            self.start(Partner, sc.now);
+            return vec![];
+        }
+        if let Some(p) = sc.partner {
+            if p.running() || p.ad {
+                self.phase = Phase::Preloaded;
+                return vec![Cmd::Pause { side: Partner }, seek(Partner, target)];
+            }
+            if sc.now - kicked > INSIST {
+                self.phase = Phase::Preloading { target, since, kicked: sc.now };
+                return vec![Cmd::Audio { side: Partner, vol: p.vol, muted: true }, Cmd::Play { side: Partner }];
             }
         }
-        let other = self.active.other();
-        if cur.site == Platform::Twitch {
-            if mode == AutoMode::Off {
-                return vec![];
-            }
-            if let Some((r, starts)) = self.muted_at(b, PRELOAD, 0) {
-                if self.declined.as_ref() == Some(&r) {
-                    return vec![];
-                }
-                if mode == AutoMode::Auto
-                    && starts - clock <= EARLY
-                    && !cur.paused
-                    && b.locate(Platform::YouTube, clock).is_some()
-                {
-                    self.automatic = true;
-                    self.start(other, now);
-                } else if self.cued != Some(starts) {
-                    self.cued = Some(starts);
-                    if self.phase == Phase::Idle {
-                        return self.preload(host, b, starts.max(clock), now);
-                    }
-                    let cue = b.locate(Platform::YouTube, starts.max(clock)).filter(|(v, _)| idle.is_some_and(|p| p.id == v.id));
-                    return cue.map(|(_, pos)| Cmd::Seek { side: other, t: pos as f64 / 1000. }).into_iter().collect();
-                }
-            } else {
-                self.declined = None;
-            }
-        } else if self.automatic && self.muted_at(b, PRELOAD, LATE).is_none() {
-            // Sound is back. Return, unless Twitch's video of this moment is on another page.
-            let there =
-                b.locate(Platform::Twitch, clock).is_some_and(|(v, _)| other == Partner || idle.is_some_and(|h| h.id == v.id));
-            if there {
-                self.start(other, now);
-            }
+        if sc.now - since > TIMEOUT {
+            self.phase = Phase::Preloaded; // leave it; a real switch will report the problem
         }
         vec![]
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn moving(
-        &mut self,
-        now: i64,
-        (to, since, kicked, seeks, wait): (Side, i64, Option<i64>, u8, i64),
-        from: &PlayerState,
-        target: Option<&PlayerState>,
-        host: &PlayerState,
-        b: &Broadcast,
-        clock: i64,
-    ) -> Vec<Cmd> {
-        let site = if to == Host { host.site } else { host.site.other() };
-        let Some((v, pos)) = b.locate(site, clock) else {
-            return self.give_up(to, b, format!("{} has no video of this moment.", site.name()), None);
+    fn moving(&mut self, sc: &Scene, m: Move, from: &PlayerState) -> Vec<Cmd> {
+        let to = m.to;
+        let site = if to == Host { sc.host.site } else { sc.host.site.other() };
+        let Some((v, pos)) = sc.b.locate(site, sc.clock) else {
+            return self.give_up(to, sc.b, format!("{} has no video of this moment.", site.name()), None);
         };
-        if to == Host && v.id != host.id {
+        if to == Host && v.id != sc.host.id {
             // The stream was split and we have moved into a different part.
             self.phase = Phase::Preloaded;
             return vec![Cmd::Open { url: v.url(pos) }];
         }
         if to == Partner && self.mounted.as_ref() != Some(&v.id) {
             self.mounted = Some(v.id.clone());
-            return vec![Cmd::Mount { site, id: v.id.clone(), t: pos as f64 / 1000. }];
+            return vec![Cmd::Mount { site, id: v.id.clone(), t: secs(pos) }];
         }
-        if now - since > TIMEOUT {
-            return self.give_up(to, b, format!("The {} video did not start here.", site.name()), Some(v.url(pos)));
+        if sc.now - m.since > TIMEOUT {
+            if to == Partner {
+                self.mounted = None; // another try should start with a fresh player
+            }
+            return self.give_up(to, sc.b, format!("The {} video did not start here.", site.name()), Some(v.url(pos)));
         }
-        let Some(p) = target else { return vec![] };
-        let seek = |lead: i64| Cmd::Seek { side: to, t: (pos + lead) as f64 / 1000. };
-        let Some(last) = kicked else {
-            self.phase = Phase::Moving { to, since, kicked: Some(now), seeks: 0, wait: now + SETTLE };
-            return vec![Cmd::Audio { side: to, vol: from.vol, muted: true }, seek(0), Cmd::Play { side: to }];
+        let Some(p) = sc.player(to) else { return vec![] };
+        let Some(kicked) = m.kicked else {
+            self.phase = Phase::Moving(Move { kicked: Some(sc.now), wait: sc.now + SETTLE, ..m });
+            return vec![Cmd::Audio { side: to, vol: from.vol, muted: true }, seek(to, pos), Cmd::Play { side: to }];
         };
         if p.ad {
             // Show the advert rather than hiding it, then return to this moment.
-            self.after_ad = Some(clock);
-            return self.commit(now, to, from);
+            self.after_ad = Some(sc.clock);
+            return self.commit(sc.now, to, from);
         }
-        if now < wait {
+        if sc.now < m.wait {
             return vec![];
         }
         if p.running() {
-            if (p.pos() - pos).abs() > CLOSE && seeks < 3 && !from.paused {
-                self.phase = Phase::Moving { to, since, kicked, seeks: seeks + 1, wait: now + SETTLE };
-                return vec![seek(100 + 50 * i64::from(seeks))];
+            let off = (p.pos() - pos).abs();
+            // A paused video stands still while this one runs, so they cannot be lined up as closely.
+            let enough = if from.paused { NEAR } else { CLOSE };
+            if off > enough && m.seeks < MAX_SEEKS {
+                self.phase = Phase::Moving(Move { seeks: m.seeks + 1, wait: sc.now + SETTLE, ..m });
+                // Aim a little ahead, since seeking takes time too.
+                return vec![seek(to, pos + 100 + 50 * i64::from(m.seeks))];
             }
-            if (p.pos() - pos).abs() < 5_000 {
-                return self.commit(now, to, from);
+            if off <= NEAR {
+                return self.commit(sc.now, to, from);
             }
         }
-        if now - last > INSIST {
-            self.phase = Phase::Moving { to, since, kicked: Some(now), seeks, wait };
+        if sc.now - kicked > INSIST {
+            self.phase = Phase::Moving(Move { kicked: Some(sc.now), ..m });
             return vec![Cmd::Play { side: to }];
         }
         vec![]
     }
 
     fn commit(&mut self, now: i64, to: Side, from: &PlayerState) -> Vec<Cmd> {
+        let paused = self.paused_by_user(from);
         self.active = to;
-        self.hold = (!from.paused).then_some((now + HOLD, now + INSIST / 2));
-        self.phase = if self.mounted.is_some() { Phase::Preloaded } else { Phase::Idle };
+        self.hold = (to == Partner && !paused).then_some(Hold { until: now + HOLD, next: now + INSIST / 2 });
+        self.phase = self.rest();
         let mut c = vec![
             Cmd::Pause { side: to.other() },
             Cmd::Show { on: to == Partner },
             Cmd::Audio { side: to, vol: from.vol, muted: from.muted },
         ];
-        if from.paused {
+        if paused {
             c.push(Cmd::Pause { side: to });
         }
         c
@@ -445,8 +529,8 @@ impl Switcher {
 
     fn give_up(&mut self, to: Side, b: &Broadcast, text: String, url: Option<String>) -> Vec<Cmd> {
         // Do not keep trying for the same muted part.
-        self.declined = self.muted_at(b, PRELOAD, 0).map(|(r, _)| r);
-        self.phase = Phase::Preloaded;
+        self.declined = self.muted_at(b, PRELOAD, 0);
+        self.phase = self.rest();
         self.automatic = false;
         self.problem = Some((text, url));
         vec![Cmd::Pause { side: to }]
@@ -454,265 +538,4 @@ impl Switcher {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use Platform::*;
-
-    /// Two pretend players and a clock that moves in 100 ms steps.
-    struct Sim {
-        now: i64,
-        host: PlayerState,
-        partner: Option<PlayerState>,
-        /// The partner needs this long after mounting before it can play; None: never.
-        load: Option<i64>,
-        mounted_at: i64,
-        shown: bool,
-        opened: Option<String>,
-        mode: AutoMode,
-        b: Broadcast,
-        s: Switcher,
-    }
-
-    fn player(site: Platform, id: &str, t: f64) -> PlayerState {
-        PlayerState { site, id: id.into(), t, paused: false, ready: true, ad: false, vol: 0.6, muted: false }
-    }
-
-    impl Sim {
-        fn new(host: Platform, t: f64) -> Self {
-            let mut tw = vod(Twitch, "t", 1000, 3600);
-            tw.muted.push(600_000..780_000);
-            let b = Broadcast { vods: vec![tw, vod(YouTube, "y", 998, 3000)], nudge: 0 };
-            let id = if host == Twitch { "t" } else { "y" };
-            Self {
-                now: 1_000_000,
-                host: player(host, id, t),
-                partner: None,
-                load: Some(2_500),
-                mounted_at: 0,
-                shown: false,
-                opened: None,
-                mode: AutoMode::Auto,
-                b,
-                s: Switcher::default(),
-            }
-        }
-        fn run(&mut self, ms: i64) {
-            for _ in 0..ms / 100 {
-                self.now += 100;
-                if let Some(p) = &mut self.partner {
-                    p.ready = self.load.is_some_and(|l| self.now - self.mounted_at > l);
-                }
-                for p in [Some(&mut self.host), self.partner.as_mut()].into_iter().flatten() {
-                    if p.ready && !p.paused {
-                        p.t += 0.1;
-                    }
-                }
-                let cmds = self.s.tick(self.now, &self.host, self.partner.as_ref(), &self.b, self.mode);
-                self.exec(cmds);
-                let audible = |p: &PlayerState| p.ready && !p.paused && !p.muted;
-                assert!(!(audible(&self.host) && self.partner.as_ref().is_some_and(audible)), "both audible");
-            }
-        }
-        fn exec(&mut self, cmds: Vec<Cmd>) {
-            for c in cmds {
-                let host = &mut self.host;
-                let partner = &mut self.partner;
-                let mut with = |s: Side, f: &mut dyn FnMut(&mut PlayerState)| {
-                    if let Some(p) = if s == Host { Some(&mut *host) } else { partner.as_mut() } {
-                        f(p);
-                    }
-                };
-                match c {
-                    Cmd::Mount { site, id, t } => {
-                        self.mounted_at = self.now;
-                        self.partner = Some(PlayerState { paused: true, ready: false, muted: true, ..player(site, &id, t) });
-                    }
-                    Cmd::Show { on } => self.shown = on,
-                    Cmd::Seek { side, t } => with(side, &mut |p| p.t = t),
-                    Cmd::Play { side } => with(side, &mut |p| p.paused = false),
-                    Cmd::Pause { side } => with(side, &mut |p| p.paused = true),
-                    Cmd::Audio { side, vol, muted } => with(side, &mut |p| (p.vol, p.muted) = (vol, muted)),
-                    Cmd::Open { url } => self.opened = Some(url),
-                }
-            }
-        }
-        fn ask(&mut self, site: Platform) {
-            let c = self.s.request(site, self.host.site, &self.b, self.now);
-            self.exec(c);
-        }
-        fn partner(&self) -> &PlayerState {
-            self.partner.as_ref().unwrap()
-        }
-    }
-
-    #[test]
-    fn manual_switch_keeps_the_moment_and_the_volume() {
-        for host in [Twitch, YouTube] {
-            let mut s = Sim::new(host, 100.);
-            s.run(1_000);
-            s.ask(host.other());
-            s.run(2_000);
-            assert!(!s.shown && !s.host.paused, "keeps playing while the other loads");
-            s.run(3_000);
-            assert!(s.shown && s.host.paused && !s.partner().paused);
-            let shift = if host == Twitch { 2. } else { -2. };
-            assert!((s.partner().t - s.host.t - shift - 0.).abs() < 5.);
-            assert!((s.s.clock().unwrap() - (1_000_000 + 106_000 + if host == Twitch { 0 } else { -2_000 })).abs() < 500);
-            assert_eq!((s.partner().vol, s.partner().muted), (0.6, false));
-            s.run(10_000);
-            s.ask(host);
-            s.run(1_500);
-            assert!(!s.shown && !s.host.paused && s.partner().paused);
-        }
-    }
-
-    #[test]
-    fn a_player_that_pauses_itself_after_the_switch_is_restarted() {
-        let mut s = Sim::new(YouTube, 100.);
-        s.run(1_000);
-        s.ask(Twitch);
-        while !s.shown {
-            s.run(100);
-        }
-        s.partner.as_mut().unwrap().paused = true;
-        s.run(1_000);
-        assert!(!s.partner().paused);
-        // Later on, a pause is the user's.
-        s.run(4_000);
-        s.partner.as_mut().unwrap().paused = true;
-        s.run(3_000);
-        assert!(s.partner().paused);
-    }
-
-    #[test]
-    fn a_paused_video_stays_paused() {
-        let mut s = Sim::new(Twitch, 100.);
-        s.host.paused = true;
-        s.run(500);
-        s.ask(YouTube);
-        s.run(6_000);
-        assert!(s.shown && s.partner().paused);
-        assert!((s.partner().t - 102.).abs() < 1.);
-    }
-
-    #[test]
-    fn muted_part_is_skipped_over_and_back() {
-        let mut s = Sim::new(Twitch, 570.);
-        s.run(9_000);
-        assert!(s.partner.is_none());
-        s.run(10_000);
-        assert!(s.partner.is_some() && !s.shown, "loads early, out of sight");
-        s.run(12_000);
-        assert!(s.shown, "on YouTube once the sound is gone");
-        assert!(s.host.t < 600., "left before the silence, at {}", s.host.t);
-        s.run(165_000);
-        assert!(s.shown);
-        s.run(20_000);
-        assert!(!s.shown && !s.host.paused && s.host.t > 781.);
-    }
-
-    #[test]
-    fn works_with_youtube_as_the_page() {
-        let mut s = Sim::new(YouTube, 500.);
-        s.run(500);
-        s.ask(Twitch);
-        s.run(5_000);
-        assert!(s.shown);
-        s.run(100_000);
-        assert!(!s.shown && !s.host.paused, "back to YouTube for the muted part");
-        s.run(190_000);
-        assert!(s.shown, "and to Twitch again");
-    }
-
-    #[test]
-    fn choosing_twitch_in_a_muted_part_is_respected() {
-        let mut s = Sim::new(Twitch, 650.);
-        s.run(6_000);
-        assert!(s.shown);
-        s.ask(Twitch);
-        s.run(30_000);
-        assert!(!s.shown && !s.host.paused);
-    }
-
-    #[test]
-    fn off_and_ask_never_switch() {
-        for mode in [AutoMode::Off, AutoMode::Ask] {
-            let mut s = Sim::new(Twitch, 590.);
-            s.mode = mode;
-            s.run(30_000);
-            assert!(!s.shown);
-            assert!(s.s.muted_soon(Twitch, &s.b).is_some());
-        }
-    }
-
-    #[test]
-    fn a_dead_partner_fails_once_with_a_link() {
-        let mut s = Sim::new(Twitch, 570.);
-        s.load = None;
-        s.run(60_000);
-        assert!(!s.shown && !s.host.paused, "the page's own player was never interrupted");
-        let (_, url) = s.s.problem.clone().unwrap();
-        assert!(url.unwrap().contains("watch?v=y&t="));
-        s.s.problem = None;
-        s.run(60_000);
-        assert!(s.s.problem.is_none(), "does not keep retrying");
-    }
-
-    #[test]
-    fn nothing_to_switch_to() {
-        let mut s = Sim::new(Twitch, 3_100.);
-        s.run(200);
-        s.ask(YouTube);
-        s.run(300);
-        assert!(s.s.problem.as_ref().unwrap().0.contains("no video of this moment"));
-        assert!(!s.shown && !s.host.paused);
-    }
-
-    #[test]
-    fn returning_to_another_part_opens_its_page() {
-        let mut s = Sim::new(Twitch, 3_500.);
-        s.b.vods = vec![vod(Twitch, "t", 0, 3600), vod(Twitch, "t2", 3610, 3600), vod(YouTube, "y", 0, 8000)];
-        s.run(500);
-        s.ask(YouTube);
-        s.run(150_000);
-        assert!(s.shown);
-        s.ask(Twitch);
-        s.run(500);
-        assert!(s.opened.unwrap().starts_with("https://www.twitch.tv/videos/t2?t=0h0m"));
-    }
-
-    #[test]
-    fn adverts_freeze_the_clock() {
-        let mut s = Sim::new(Twitch, 100.);
-        s.run(1_000);
-        let before = s.s.clock();
-        s.host.ad = true;
-        s.host.t = 3.;
-        s.run(5_000);
-        assert_eq!(s.s.clock(), before);
-    }
-
-    #[test]
-    fn survives_the_embedded_player_vanishing() {
-        let mut s = Sim::new(Twitch, 100.);
-        s.run(500);
-        s.ask(YouTube);
-        s.run(6_000);
-        assert!(s.shown);
-        s.partner = None;
-        s.run(7_000);
-        assert!(!s.shown && s.s.active == Host && s.s.problem.is_some());
-    }
-
-    #[test]
-    fn a_covered_player_cannot_be_woken_by_a_shortcut() {
-        let mut s = Sim::new(Twitch, 100.);
-        s.run(500);
-        s.ask(YouTube);
-        s.run(6_000);
-        s.host.muted = true;
-        s.host.paused = false;
-        s.run(200);
-        assert!(s.host.paused);
-    }
-}
+mod tests;
