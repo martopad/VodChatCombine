@@ -1,0 +1,43 @@
+# Pushing a tag such as v0.1.0 builds the extension and sends it to Mozilla for signing. Nothing is published:
+# the signed file is only in the developer's Mozilla account.
+name: Sign
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version and the signing key
+        env:
+          KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          version=$(jq -r .version extension/manifest.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but extension/manifest.json says $version."
+            exit 1
+          fi
+          if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
+            echo "::error::Add the repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET first."
+            exit 1
+          fi
+      - name: Test and build
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo test --locked -p vcc-core
+          ./build.sh
+          git archive --format=zip --output=dist/source.zip HEAD
+      - name: Send to Mozilla for signing
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          npx --yes web-ext@10.10.0 sign --no-input --channel=unlisted --source-dir=dist/extension \
+            --artifacts-dir=dist/signed --upload-source-code=dist/source.zip --approval-timeout=0
+          echo "Sent to Mozilla. Download the signed file from https://addons.mozilla.org/developers/addons once it is approved." \
+            >> "$GITHUB_STEP_SUMMARY"

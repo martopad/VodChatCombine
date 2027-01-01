@@ -25,12 +25,11 @@ The result is in `dist/extension`, and zipped as `dist/vodchatcombine.zip`.
 
 ## Install
 
-**To keep it:** download the `.xpi` file from the
-[latest release](https://github.com/martopad/VodChatCombine/releases/latest) in Firefox and accept the
-prompt. If Firefox only saves the file, drag it onto a Firefox window. Updates install themselves.
-
-**To try your own build:** open `about:debugging#/runtime/this-firefox`, choose *Load Temporary Add-on*,
+**To try it:** open `about:debugging#/runtime/this-firefox`, choose *Load Temporary Add-on*,
 and pick `dist/extension/manifest.json`. Firefox forgets it when it closes.
+
+**To keep it:** Firefox only keeps add-ons that Mozilla has signed. There is no public signed download yet;
+see [Signing](#signing) to sign your own.
 
 If a switched-in video does not start, allow autoplay with sound for twitch.tv and youtube.com in
 Firefox's site permissions.
@@ -44,20 +43,24 @@ Firefox's site permissions.
 - Requests go only to Twitch and YouTube, without your cookies. Turning on 7TV, BetterTTV and FFZ emotes
   (off by default) also contacts those three services.
 
-## Release
+## Signing
 
-Normal Firefox only keeps add-ons that Mozilla has signed. Pushing a version tag makes GitHub test and
-build the extension, have Mozilla sign it (unlisted, so it does not appear in the add-on store), and
-publish it as a release that installed copies update to.
+Pushing a version tag makes GitHub test and build the extension and send it to Mozilla for signing. It is
+submitted as unlisted, so it does not appear in the add-on store, and nothing is published here.
 
 Once: make a key at <https://addons.mozilla.org/developers/addon/api/key/> and save its two halves as the
-repository secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`.
+repository secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. In a fork, also change the add-on `id` and
+`update_url` in `extension/manifest.json`.
 
-Each time: raise `version` in `extension/manifest.json`, commit and push, then tag that commit:
+Each time:
 
-    git tag v0.1.0 && git push origin v0.1.0
+1. Raise `version` in `extension/manifest.json`, commit and push. Mozilla accepts each number only once.
+2. Tag that commit: `git tag v0.1.0 && git push origin v0.1.0`
+3. When Mozilla has approved it, download the `.xpi` from <https://addons.mozilla.org/developers/addons>
+   and open it in Firefox.
 
-Mozilla accepts each version number only once.
+`update_url` points at this repository's releases, which do not exist yet, so new versions are installed by
+hand. It is there so that installed copies can update themselves if releases are published later.
 
 ## Code
 
