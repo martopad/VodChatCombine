@@ -290,7 +290,8 @@ Permissions: `storage`, `webNavigation`, `declarativeNetRequestWithHostAccess`, 
 
 - **Either site can break this without notice.** Twitch has already closed cursor paging. The parsers are
   separate (`twitch.rs`, `youtube.rs`) and tested against recordings of real answers. Recordings do not
-  notice when a site changes, though; `cargo run -p vcc-core --example live` does.
+  notice when a site changes, though. `./sites.sh` does, and GitHub runs it once a week. It covers the
+  requests in section 4, but not the layout of the sites' pages, on which `player.js` depends.
 - Not tested on the real sites: ads inside an embedded player, and ads on Twitch; an embedded player
   while signed in (expect YouTube Premium and Twitch Turbo not to carry over, because Firefox
   isolates logins inside embeds); fullscreen; chats faster than 10 messages per second; Firefox's

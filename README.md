@@ -90,9 +90,11 @@ needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
 | `crates/core/tests` | The whole sync, from a link to matching positions, on recordings of four real streams. |
 | `crates/panel/src/tests.rs` | The whole panel in a real Firefox. Only the two sites, the two players and Firefox's extension functions are stand-ins. |
 
-- **Has a site changed?** `cargo run -p vcc-core --example live -- <link to a VOD> <position in seconds>`
-  tries the sync on the real sites, without a browser. Add a file name to save the answers as a new
-  recording, with names, messages and ids replaced.
+- **Has a site changed?** `./sites.sh` tries the sync on the real sites, without a browser, for the latest
+  VODs of five streamers. GitHub does this once a week, and sends an email if it fails for nearly all of them.
+- **What about this VOD?** `cargo run -p vcc-core --example live -- <link to a VOD> <position in seconds>`
+  tries the sync for a single one. Add a file name to save the answers as a new recording, with names, messages
+  and ids replaced.
 - **Would the tests notice a bug?** `cargo mutants` (from [cargo-mutants](https://mutants.rs)) plants about
   900 small bugs in the core, one at a time, and lists those that no test notices. It takes a few minutes.
   GitHub does it for changed lines only.
