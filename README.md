@@ -91,6 +91,8 @@ problems. It skips what you have no tools for: the panel's tests need Firefox an
 - **Has a site changed?** `cargo run -p vcc-core --example live -- <link to a VOD> <position in seconds>`
   tries the sync on the real sites, without a browser. Add a file name to save the answers as a new
   recording, with names, messages and ids replaced.
+- **Would the tests notice a bug?** `cargo mutants` (from [cargo-mutants](https://mutants.rs)) plants about
+  800 small bugs in the core, one at a time, and lists those that no test notices. It takes a few minutes.
 - **A longer random search:** `PROPTEST_CASES=100000 cargo test --release -p vcc-core`
 
 ## Licence

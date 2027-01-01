@@ -1,0 +1,6 @@
+# Mutation testing plants small bugs in the code and checks that a test notices: cargo mutants
+# The panel is left out, since its tests need a browser.
+exclude_globs = ["crates/panel/**"]
+# These modules compare times in milliseconds, where one more or less makes no difference.
+exclude_re = ['(feed|pair|switch|youtube)\.rs.*: replace (> with >=|< with <=)']
+timeout_multiplier = 20
