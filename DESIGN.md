@@ -71,8 +71,8 @@ the corrected start above).
 
 | Part             | Language    | Job |
 |------------------|-------------|-----|
-| `crates/core`    | Rust        | Timelines, parsing, merging, fetch planning, switch logic. No browser code, so plain `cargo test` covers it. |
-| `crates/panel`   | Rust → WASM | Chat list, header, settings, network requests, player commands. `web-sys` directly; one list and a toolbar do not need a UI framework. |
+| `crates/core`    | Rust        | Timelines, parsing, finding the other VOD, merging, fetch planning, switch logic. No browser code: how requests travel is left to the caller, so plain `cargo test` covers it. |
+| `crates/panel`   | Rust → WASM | Chat list, header, settings, sending the requests, player commands. `web-sys` directly; one list and a toolbar do not need a UI framework. |
 | `player.js`      | JavaScript  | Finds the player, reports position, obeys play/pause/seek/mute, inserts the two iframes. Runs in the page and in the embed. |
 | `background.js`  | JavaScript  | Passes messages between the panel and the players, and registers the header rule. |
 

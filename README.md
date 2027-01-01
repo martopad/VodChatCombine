@@ -66,7 +66,7 @@ hand. It is there so that installed copies can update themselves if releases are
 
 | Where | What |
 |-------|------|
-| `crates/core` | Timelines, parsing, chat loading, switching. No browser code: `cargo test` covers it. |
+| `crates/core` | Everything that needs no browser: reading the sites' answers, finding the other VOD, loading chat, switching. |
 | `crates/panel` | The chat panel, compiled to WebAssembly. |
 | `extension/player.js` | Everything that depends on how the two sites' pages are built. |
 | `extension/background.js` | Carries messages, and lets the panel talk to YouTube. |
