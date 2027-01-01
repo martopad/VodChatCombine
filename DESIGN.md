@@ -35,24 +35,27 @@ Both platforms say when a video began. That is good to a few seconds:
 **YouTube's chat is more exact.** Its messages also carry their position in the video, so every single
 one tells when the video began, to a tenth of a second:
 
-    YouTube  start = median(timestampUsec - videoOffsetTimeMsec) + 1.2 s
+    YouTube  start = median(timestampUsec - videoOffsetTimeMsec) + correction
 
 Twitch's messages have a position as well, but Twitch works it out from `recordedAt`: in 32 recordings
 the two were the same 1.7 s apart at every place. So they add nothing.
 
-The 1.2 s is a correction for a steady bias. I found it by playing both VODs side by side and
-matching the actual audio. Offsets are YouTube position minus Twitch position:
+The correction depends on the delay that the streamer has chosen on YouTube, which is the `latencyClass`
+of the video. I measured it on 31 streams of 25 streamers, by matching the actual sound of the two VODs:
 
-| VOD pair                | From chat times | True (audio) | Error   | Left after correction |
-|-------------------------|-----------------|--------------|---------|-----------------------|
-| CohhCarnage, 31 Dec     | +3.60 s         | +2.15 s      | -1.45 s | -0.25 s               |
-| CohhCarnage, 1 Jan      | +2.82 s         | +1.80 s      | -1.02 s | +0.18 s               |
-| PirateSoftware, 30 Dec  | -3.05 s         | -4.05 s      | -1.00 s | +0.20 s               |
+| Delay on YouTube | Streams | Correction | Still off after it, on average | At most |
+|------------------|---------|------------|--------------------------------|---------|
+| Normal           | 11      | -1.8 s     | 0.8 s                          | 1.8 s   |
+| Low              | 14      | +1.2 s     | 0.4 s                          | 1.4 s   |
+| Ultra low        | 6       | +2.1 s     | 0.6 s                          | 1.9 s   |
 
-That is three pairs from two streamers, so treat 1.2 s as a good default, not a constant of
-nature. Chat does not need better than this. For seamless video switching there are two refinements:
-the nudge buttons, and later an automatic audio match (17 s of sound gave an unmistakable
-result: correlation 0.78-0.89, next-best candidate at most 0.33).
+What is left differs from stream to stream, and nothing that the sites send explains it. In two of the
+streams, the two VODs also move against each other without a trace in chat. That leaves 4.7 s at one place
+in a NICKMERCS stream, and 12 s and 8 s at two places in a Towelliee stream. They are not in the table.
+
+Chat does not need better than this. For seamless video switching there are two refinements: the nudge
+buttons, and later an automatic audio match. 17 s of sound gave an unmistakable result: correlation
+0.78-0.89, next-best candidate at most 0.33.
 
 **When the streamer's connection fails,** YouTube's video can lose a piece of the stream. Everything
 after it then sits earlier in the video, which is the same as a later start. Chat shows that, but not
@@ -84,8 +87,8 @@ on YouTube covered five on Twitch. So the model is not "a pair with an offset" b
 per platform, each placed on the clock. Gaps simply have no chat or video from that platform.
 
 **No YouTube chat replay.** This is common: 2 of the 5 public VODs I opened had none. Use
-`startTimestamp - 4 s` from the video's metadata instead (in three cases it was 3.0-4.5 s later than
-the corrected start above).
+`startTimestamp - 4 s` from the video's metadata instead. On the 31 streams above, that was 2.1 s off on
+average, and 7.2 s at most.
 
 ## 3. Architecture
 
@@ -171,7 +174,7 @@ Every body includes `"context":{"client":{"clientName":"WEB","clientVersion":"2.
 |----------|------|-----|
 | `navigation/resolve_url` | `url` of the channel | channel `browseId` |
 | `browse` | `browseId`, `params: "EgdzdHJlYW1z8gYECgJ6AA=="` | past streams, 30 per page |
-| `player` | `videoId` | `liveBroadcastDetails` start and end. Ignore `playabilityStatus`; it said UNPLAYABLE for videos that play. |
+| `player` | `videoId` | `liveBroadcastDetails` start and end, and the `latencyClass`. Ignore `playabilityStatus`; it said UNPLAYABLE for videos that play. |
 | `next` | `videoId` | the chat `continuation`, absent if there is no replay |
 | `live_chat/get_live_chat_replay` | `continuation`, `currentPlayerState: {playerOffsetMs: "7200000"}` | up to about 100 messages around that position. The same continuation works for any position. |
 

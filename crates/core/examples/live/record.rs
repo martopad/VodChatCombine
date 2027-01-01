@@ -24,7 +24,7 @@ const DROP: [&str; 17] = [
     "webCommandMetadata",
 ];
 /// Times, numbers, and the sites' own names for things.
-const KEEP: [&str; 18] = [
+const KEEP: [&str; 19] = [
     "contentOffsetSeconds",
     "createdAt",
     "duration",
@@ -33,6 +33,7 @@ const KEEP: [&str; 18] = [
     "hasNextPage",
     "iconType",
     "isCustomEmoji",
+    "latencyClass",
     "lengthSeconds",
     "offset",
     "recordedAt",

@@ -23,7 +23,12 @@ pub struct Sites {
 
 impl Sites {
     pub fn load(stream: usize) -> Self {
-        let text = [include_str!("stream1.json"), include_str!("stream2.json"), include_str!("stream3.json")][stream - 1];
+        let text = [
+            include_str!("stream1.json"),
+            include_str!("stream2.json"),
+            include_str!("stream3.json"),
+            include_str!("stream4.json"),
+        ][stream - 1];
         let mut j: Value = serde_json::from_str(text).expect("a recording");
         Self {
             now: Now(j["recorded"].as_i64().expect("a recording")),
