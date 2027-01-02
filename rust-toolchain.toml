@@ -1,4 +1,5 @@
 # Pinned so that Mozilla's reviewers get exactly the file that was released, and a new compiler cannot break the build.
+# Raised by hand once Gentoo marks a newer version as stable, so that local builds and GitHub use the same one.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]
